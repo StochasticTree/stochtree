@@ -1597,3 +1597,38 @@ class TestPredict:
         )
         assert ppd1.shape == (n_test, num_mcmc)
         assert set(np.unique(ppd1)).issubset({0, 1})
+
+    def test_bart_binary_posterior_predictive_observation_alignment(self):
+        rng = np.random.default_rng(0)
+        n = 120
+        X = rng.uniform(size=(n, 2))
+        y = (X[:, 0] > 0.5).astype(int)
+
+        for link in ["probit", "cloglog"]:
+            m = BARTModel()
+            m.sample(
+                X_train=X,
+                y_train=y,
+                num_gfr=0,
+                num_burnin=20,
+                num_mcmc=50,
+                general_params={
+                    "random_seed": 1,
+                    "outcome_model": OutcomeModel("binary", link),
+                },
+            )
+            probs = m.predict(X=X, terms="y_hat", scale="probability", type="mean")
+
+            np.random.seed(0)
+            ppd_multi = m.sample_posterior_predictive(X=X, num_draws_per_sample=20)
+            assert ppd_multi.shape == (n, 50, 20)
+            np.testing.assert_allclose(
+                ppd_multi.mean(axis=(1, 2)), probs, atol=0.08
+            )
+
+            np.random.seed(0)
+            ppd_default = m.sample_posterior_predictive(X=X, num_draws_per_sample=None)
+            assert ppd_default.shape == (n, 50, 20)
+            np.testing.assert_allclose(
+                ppd_default.mean(axis=(1, 2)), probs, atol=0.08
+            )
