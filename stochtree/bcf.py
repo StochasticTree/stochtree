@@ -223,8 +223,7 @@ class BCFModel:
         - **keep_gfr** (*bool*): Whether or not "warm-start" / grow-from-root samples should be included in predictions. Defaults to ``False``. Ignored if ``num_mcmc == 0``.
         - **keep_every** (*int*): How many iterations of the burned-in MCMC sampler should be run before forests and parameters are retained. Defaults to ``1``. Setting ``keep_every = k`` for some ``k > 1`` will "thin" the MCMC samples by retaining every ``k``-th sample, which can reduce autocorrelation.
         - **num_chains** (*int*): How many independent MCMC chains should be sampled. If ``num_mcmc = 0``, this is ignored. If ``num_gfr = 0``, each chain is run from root for ``num_mcmc * keep_every + num_burnin`` iterations with ``num_mcmc`` samples retained. If ``num_gfr > 0``, each chain is initialized from a separate GFR ensemble, requiring ``num_gfr >= num_chains``. Defaults to ``1``. When ``num_chains > 1``, samples from all chains are stored consecutively (chain 1 first, then chain 2, etc.). See the multi-chain vignettes for details.
-        - **outcome_model** (*stochtree.OutcomeModel*): An object of class ``OutcomeModel`` specifying the outcome model. Default: ``OutcomeModel(outcome="continuous", link="identity")``. Pre-empts the deprecated ``probit_outcome_model`` parameter if specified.
-        - **probit_outcome_model** (*bool*): Deprecated in favor of ``outcome_model``. Whether or not the outcome should be modeled as explicitly binary via a probit link. If ``True``, ``y`` must only contain the values ``0`` and ``1``. Default: ``False``.
+        - **outcome_model** (*stochtree.OutcomeModel*): An object of class ``OutcomeModel`` specifying the outcome model. Default: ``OutcomeModel(outcome="continuous", link="identity")``.
         - **num_threads** (*int*): Number of threads to use in the GFR and MCMC algorithms, as well as prediction. Defaults to ``1`` (single-threaded). Set to ``-1`` to use the maximum number of available threads, or a positive integer for a specific count. OpenMP must be available for values other than ``1``.
 
         **prognostic_forest_params keys**
@@ -287,6 +286,11 @@ class BCFModel:
         - **variance_prior_scale** (*float*): Scale parameter for the inverse-gamma prior on the variance of the random effects "group parameter". Default: ``1``.
         """
         # Update general BART parameters
+        if isinstance(general_params, dict) and "probit_outcome_model" in general_params:
+            raise ValueError(
+                "`probit_outcome_model` has been removed from `general_params`. "
+                "Please use `general_params={'outcome_model': OutcomeModel(outcome='binary', link='probit')}` instead."
+            )
         general_params_default = {
             "cutpoint_grid_size": 100,
             "standardize": True,
@@ -305,7 +309,6 @@ class BCFModel:
             "keep_every": 1,
             "num_chains": 1,
             "outcome_model": OutcomeModel(outcome="continuous", link="identity"),
-            "probit_outcome_model": False,
             "num_threads": 1,
         }
         general_params_updated = _preprocess_params(
@@ -404,7 +407,6 @@ class BCFModel:
         keep_gfr = general_params_updated["keep_gfr"]
         keep_every = general_params_updated["keep_every"]
         num_chains = general_params_updated["num_chains"]
-        self.probit_outcome_model = general_params_updated["probit_outcome_model"]
         self.outcome_model = general_params_updated["outcome_model"]
         num_threads = general_params_updated["num_threads"]
 
@@ -491,16 +493,6 @@ class BCFModel:
             raise ValueError(
                 "type must either be 'custom', 'intercept_only', 'intercept_plus_treatment'"
             )
-
-        # Raise a deprecation warning to use `outcome_model` if `probit_outcome_model = TRUE` is specified
-        if self.probit_outcome_model:
-            warnings.warn(
-                "Specifying a probit link through `general_params = {'probit_outcome_model': True}` is deprecated and will be removed in a future version. Please use `general_params = {outcome_model = OutcomeModel(outcome = 'binary', link = 'probit')}` instead.",
-                DeprecationWarning,
-            )
-        # TODO: think about validation and deprecation flow for probit_outcome_model
-        # outcome_model_specified = True if "outcome_model" in general_params.keys() and general_params["outcome_model"] else False
-        # probit_specified = True if "probit_outcome_model" in general_params.keys() and general_params["probit_outcome_model"] else False
 
         # Unpack outcome model details
         link_is_linear = False
@@ -4251,7 +4243,6 @@ class BCFModel:
         bcf_json.add_boolean(
             "internal_propensity_model", self.internal_propensity_model
         )
-        bcf_json.add_boolean("probit_outcome_model", self.probit_outcome_model)
         bcf_json.add_string("outcome", self.outcome_model.outcome, "outcome_model")
         bcf_json.add_string("link", self.outcome_model.link, "outcome_model")
         bcf_json.add_string("rfx_model_spec", self.rfx_model_spec)
@@ -4423,17 +4414,21 @@ class BCFModel:
                 f"Field 'internal_propensity_model' not found in BCF JSON "
                 f"(inferred version: {_ver}). Defaulting to False."
             )
-        if "probit_outcome_model" in _raw:
-            self.probit_outcome_model = bcf_json.get_boolean("probit_outcome_model")
-        else:
-            self.probit_outcome_model = False
-            warnings.warn(
-                f"Field 'probit_outcome_model' not found in BCF JSON "
-                f"(inferred version: {_ver}). Defaulting to False."
-            )
-        if "outcome_model" in _raw:
+        _outcome_model_raw = _raw.get("outcome_model", {})
+        if (
+            isinstance(_outcome_model_raw, dict)
+            and "outcome" in _outcome_model_raw
+            and "link" in _outcome_model_raw
+        ):
             outcome_model_outcome = bcf_json.get_string("outcome", "outcome_model")
             outcome_model_link = bcf_json.get_string("link", "outcome_model")
+        elif "probit_outcome_model" in _raw:
+            if bcf_json.get_boolean("probit_outcome_model"):
+                outcome_model_outcome = "binary"
+                outcome_model_link = "probit"
+            else:
+                outcome_model_outcome = "continuous"
+                outcome_model_link = "identity"
         else:
             outcome_model_outcome = "continuous"
             outcome_model_link = "identity"
@@ -4670,21 +4665,23 @@ class BCFModel:
                 f"Field 'internal_propensity_model' not found in BCF JSON "
                 f"(inferred version: {_ver}). Defaulting to False."
             )
-        if "probit_outcome_model" in _raw_default:
-            self.probit_outcome_model = json_object_default.get_boolean(
-                "probit_outcome_model"
-            )
-        else:
-            self.probit_outcome_model = False
-            warnings.warn(
-                f"Field 'probit_outcome_model' not found in BCF JSON "
-                f"(inferred version: {_ver}). Defaulting to False."
-            )
-        if "outcome_model" in _raw_default:
+        _outcome_model_raw = _raw_default.get("outcome_model", {})
+        if (
+            isinstance(_outcome_model_raw, dict)
+            and "outcome" in _outcome_model_raw
+            and "link" in _outcome_model_raw
+        ):
             outcome_model_outcome = json_object_default.get_string(
                 "outcome", "outcome_model"
             )
             outcome_model_link = json_object_default.get_string("link", "outcome_model")
+        elif "probit_outcome_model" in _raw_default:
+            if json_object_default.get_boolean("probit_outcome_model"):
+                outcome_model_outcome = "binary"
+                outcome_model_link = "probit"
+            else:
+                outcome_model_outcome = "continuous"
+                outcome_model_link = "identity"
         else:
             outcome_model_outcome = "continuous"
             outcome_model_link = "identity"
@@ -5180,9 +5177,13 @@ class BCFModel:
             else:
                 output_str = f"BCFModel run with {model_terms[0]}"
             # Outcome details
+            is_probit = (
+                self.outcome_model.outcome == "binary"
+                and self.outcome_model.link == "probit"
+            )
             output_str += (
                 f"\nOutcome was modeled "
-                f"{'with a probit link' if self.probit_outcome_model else 'as gaussian'}"
+                f"{'with a probit link' if is_probit else 'as gaussian'}"
             )
             # Treatment details
             if self.binary_treatment:

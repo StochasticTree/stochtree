@@ -113,8 +113,7 @@ NULL
 #'   - `keep_every` How many iterations of the burned-in MCMC sampler should be run before forests and parameters are retained. Default `1`. Setting `keep_every <- k` for some `k > 1` will "thin" the MCMC samples by retaining every `k`-th sample, rather than simply every sample. This can reduce the autocorrelation of the MCMC samples.
 #'   - `num_chains` How many independent MCMC chains should be sampled. If `num_mcmc = 0`, this is ignored. If `num_gfr = 0`, then each chain is run from root for `num_mcmc * keep_every + num_burnin` iterations, with `num_mcmc` samples retained. If `num_gfr > 0`, each MCMC chain will be initialized from a separate GFR ensemble, with the requirement that `num_gfr >= num_chains`. Default: `1`. Note that if `num_chains > 1`, the returned model object will contain samples from all chains, stored consecutively. That is, if there are 4 chains with 100 samples each, the first 100 samples will be from chain 1, the next 100 samples will be from chain 2, etc... For more detail on working with multi-chain BART models, see [the multi chain vignette](https://stochtree.ai/vignettes/multi-chain.html).
 #'   - `verbose` Whether or not to print progress during the sampling loops. Default: `FALSE`.
-#'   - `outcome_model` A structured `OutcomeModel` object that specifies the outcome type and desired link function. This argument pre-empts the legacy (deprecated) `probit_outcome_model` option. Default: `OutcomeModel(outcome='continuous', link='identity')`.
-#'   - `probit_outcome_model` Deprecated in favor of `outcome_model`. Whether or not the outcome should be modeled as explicitly binary via a probit link. If `TRUE`, `y` must only contain the values `0` and `1`. Default: `FALSE`.
+#'   - `outcome_model` A structured `OutcomeModel` object that specifies the outcome type and desired link function. Default: `OutcomeModel(outcome='continuous', link='identity')`.
 #'   - `num_threads` Number of threads to use in the GFR and MCMC algorithms, as well as prediction. Defaults to `1` (single-threaded). Set to `-1` to use the maximum number of available threads, or a positive integer for a specific count. OpenMP must be available for values other than `1`.
 #'
 #' @param mean_forest_params (Optional) A list of mean forest model parameters, each of which has a default value processed internally, so this argument list is optional.
@@ -206,6 +205,13 @@ bart <- function(
   random_effects_params = list()
 ) {
   # Update general BART parameters
+  if (
+    is.list(general_params) && "probit_outcome_model" %in% names(general_params)
+  ) {
+    stop(
+      "`probit_outcome_model` has been removed from `general_params`. Please use `general_params = list(outcome_model = OutcomeModel(outcome = 'binary', link = 'probit'))` instead."
+    )
+  }
   general_params_default <- list(
     cutpoint_grid_size = 100,
     standardize = TRUE,
@@ -221,14 +227,12 @@ bart <- function(
     num_chains = 1,
     verbose = FALSE,
     outcome_model = OutcomeModel(outcome = "continuous", link = "identity"),
-    probit_outcome_model = FALSE,
     num_threads = 1
   )
   general_params_updated <- preprocessParams(
     general_params_default,
     general_params
   )
-  # TODO: think about validation and deprecation flow for probit_outcome_model
 
   # Update mean forest BART parameters
   mean_forest_params_default <- list(
@@ -303,7 +307,6 @@ bart <- function(
   num_chains <- general_params_updated$num_chains
   verbose <- general_params_updated$verbose
   outcome_model <- general_params_updated$outcome_model
-  probit_outcome_model <- general_params_updated$probit_outcome_model
   num_threads <- general_params_updated$num_threads
 
   # 2. Mean forest parameters
@@ -344,13 +347,6 @@ bart <- function(
   rfx_group_parameter_prior_cov <- rfx_params_updated$group_parameter_prior_cov
   rfx_variance_prior_shape <- rfx_params_updated$variance_prior_shape
   rfx_variance_prior_scale <- rfx_params_updated$variance_prior_scale
-
-  # Raise a deprecation warning to use `outcome_model` if `probit_outcome_model = TRUE` is specified
-  if (probit_outcome_model) {
-    warning(
-      "Specifying a probit link through `general_params = list(probit_outcome_model = TRUE)` is deprecated and will be removed in a future version. Please use `general_params = list(outcome_model = OutcomeModel(outcome = 'binary', link = 'probit'))` instead."
-    )
-  }
 
   # Unpack outcome model details
   link_is_linear <- FALSE
@@ -2439,7 +2435,6 @@ bart <- function(
     "include_mean_forest" = include_mean_forest,
     "include_variance_forest" = include_variance_forest,
     "outcome_model" = outcome_model,
-    "probit_outcome_model" = probit_outcome_model,
     "cloglog_num_categories" = ifelse(
       link_is_cloglog,
       cloglog_num_categories,
@@ -3048,7 +3043,7 @@ print.bartmodel <- function(x, ...) {
     summary_message <- paste0(
       summary_message,
       "\n",
-      outcome_model_summary,
+      outcome_model_summary
     )
   }
 
@@ -3624,10 +3619,6 @@ saveBARTModelToJson <- function(object) {
     object$model_params$outcome_model$link,
     "outcome_model"
   )
-  jsonobj$add_boolean(
-    "probit_outcome_model",
-    object$model_params$probit_outcome_model
-  )
   jsonobj$add_string(
     "rfx_model_spec",
     object$model_params$rfx_model_spec
@@ -3867,20 +3858,20 @@ createBARTModelFromJson <- function(json_object) {
     ))
   }
 
-  model_params[["probit_outcome_model"]] <- if (
-    has_field("probit_outcome_model")
-  ) {
-    json_object$get_boolean("probit_outcome_model")
-  } else {
-    FALSE
-  }
-
   if (
     has_subfolder_field("outcome_model", "outcome") &&
       has_subfolder_field("outcome_model", "link")
   ) {
     outcome_model_outcome <- json_object$get_string("outcome", "outcome_model")
     outcome_model_link <- json_object$get_string("link", "outcome_model")
+  } else if (has_field("probit_outcome_model")) {
+    if (json_object$get_boolean("probit_outcome_model")) {
+      outcome_model_outcome <- "binary"
+      outcome_model_link <- "probit"
+    } else {
+      outcome_model_outcome <- "continuous"
+      outcome_model_link <- "identity"
+    }
   } else {
     outcome_model_outcome <- "continuous"
     outcome_model_link <- "identity"
@@ -4153,14 +4144,6 @@ createBARTModelFromCombinedJson <- function(json_object_list) {
     "requires_basis"
   )
 
-  model_params[["probit_outcome_model"]] <- if (
-    has_field("probit_outcome_model")
-  ) {
-    json_object_default$get_boolean("probit_outcome_model")
-  } else {
-    FALSE
-  }
-
   if (
     has_subfolder_field("outcome_model", "outcome") &&
       has_subfolder_field("outcome_model", "link")
@@ -4173,6 +4156,14 @@ createBARTModelFromCombinedJson <- function(json_object_list) {
       "link",
       "outcome_model"
     )
+  } else if (has_field("probit_outcome_model")) {
+    if (json_object_default$get_boolean("probit_outcome_model")) {
+      outcome_model_outcome <- "binary"
+      outcome_model_link <- "probit"
+    } else {
+      outcome_model_outcome <- "continuous"
+      outcome_model_link <- "identity"
+    }
   } else {
     outcome_model_outcome <- "continuous"
     outcome_model_link <- "identity"
@@ -4504,14 +4495,6 @@ createBARTModelFromCombinedJsonString <- function(json_string_list) {
     "requires_basis"
   )
 
-  model_params[["probit_outcome_model"]] <- if (
-    has_field("probit_outcome_model")
-  ) {
-    json_object_default$get_boolean("probit_outcome_model")
-  } else {
-    FALSE
-  }
-
   if (
     has_subfolder_field("outcome_model", "outcome") &&
       has_subfolder_field("outcome_model", "link")
@@ -4524,6 +4507,14 @@ createBARTModelFromCombinedJsonString <- function(json_string_list) {
       "link",
       "outcome_model"
     )
+  } else if (has_field("probit_outcome_model")) {
+    if (json_object_default$get_boolean("probit_outcome_model")) {
+      outcome_model_outcome <- "binary"
+      outcome_model_link <- "probit"
+    } else {
+      outcome_model_outcome <- "continuous"
+      outcome_model_link <- "identity"
+    }
   } else {
     outcome_model_outcome <- "continuous"
     outcome_model_link <- "identity"
