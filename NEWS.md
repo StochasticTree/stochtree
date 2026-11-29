@@ -9,6 +9,7 @@
 * Fix an uninitialized starting value when initializing cloglog forests in R, which could crash or corrupt the outcome data for binary and ordinal models with a cloglog link [#420](https://github.com/StochasticTree/stochtree/pull/420)
 * Fix cumulative residual and cached-prediction corruption in `UpdateResidualEntireForest` (and duplicate initial residual subtraction in R `bcf()`), which caused unstandardized (`standardize = FALSE`) models with nonzero outcome means to diverge [#437](https://github.com/StochasticTree/stochtree/issues/437)
 * Cast treatment (`Z_train`, `Z_test`, `Z`) and propensity arrays to `float64` in Python `BCFModel`, fixing boolean matrix multiplication in the `tau_0` update when `Z_train` has `bool` dtype [#436](https://github.com/StochasticTree/stochtree/issues/436)
+* Fix observation ordering in Python `BARTModel.sample_posterior_predictive` for binary outcomes (`probit` and `cloglog`) when `num_draws_per_sample > 1`, using `np.repeat` instead of `np.tile` so reshaped `(n, num_samples, num_draws_per_sample)` draws align with each observation [#435](https://github.com/StochasticTree/stochtree/issues/435)
 
 Fixes in [#425](https://github.com/StochasticTree/stochtree/pull/425), [#426](https://github.com/StochasticTree/stochtree/pull/426), and [#428](https://github.com/StochasticTree/stochtree/pull/428) change sampler output, as does [#427](https://github.com/StochasticTree/stochtree/pull/427) for covariates with missing values, so results for a given random seed will differ from previous versions.
 
