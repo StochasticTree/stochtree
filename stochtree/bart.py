@@ -3078,9 +3078,9 @@ class BARTModel:
                 )
             else:
                 ppd_draw_multiplier = num_draws_per_sample
-            # Tile probabilities for multiple draws per sample
-            probs_tiled = np.tile(bart_preds.ravel(), ppd_draw_multiplier)
-            ppd_vector = np.random.binomial(n=1, p=probs_tiled)
+            # Repeat each (observation, sample) probability for multiple draws per sample
+            probs_repeated = np.repeat(bart_preds.ravel(), ppd_draw_multiplier)
+            ppd_vector = np.random.binomial(n=1, p=probs_repeated)
 
             # Reshape data
             if ppd_draw_multiplier > 1:
