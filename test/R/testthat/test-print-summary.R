@@ -132,6 +132,39 @@ test_that("BART print method", {
   out_mc <- capture.output(print(bart_model_mc))
   expect_true(any(grepl("2 chains of", out_mc, fixed = TRUE)))
   expect_true(any(grepl("thinning", out_mc, fixed = TRUE)))
+
+  # --- Probit outcome model + variance-only forest + removed probit_outcome_model error ---
+  y_bin <- as.numeric(y_train > median(y_train))
+  bart_model_probit <- bart(
+    X_train = X_train, y_train = y_bin,
+    num_gfr = 0, num_burnin = 5, num_mcmc = 5,
+    general_params = list(
+      outcome_model = OutcomeModel(outcome = "binary", link = "probit"),
+      sample_sigma2_global = FALSE
+    ),
+    mean_forest_params = list(sample_sigma2_leaf = FALSE)
+  )
+  out_probit <- capture.output(print(bart_model_probit))
+  expect_true(any(grepl("probit link", out_probit, fixed = TRUE)))
+
+  bart_model_varonly <- bart(
+    X_train = X_train, y_train = y_train,
+    num_gfr = 0, num_burnin = 5, num_mcmc = 5,
+    general_params = list(sample_sigma2_global = FALSE),
+    mean_forest_params = list(num_trees = 0, sample_sigma2_leaf = FALSE),
+    variance_forest_params = list(num_trees = 10)
+  )
+  out_varonly <- capture.output(print(bart_model_varonly))
+  expect_true(any(grepl("variance forest", out_varonly, fixed = TRUE)))
+
+  expect_error(
+    bart(
+      X_train = X_train, y_train = y_bin,
+      num_gfr = 0, num_burnin = 5, num_mcmc = 5,
+      general_params = list(probit_outcome_model = TRUE)
+    ),
+    "probit_outcome_model"
+  )
 })
 
 test_that("BART summary method", {
@@ -299,6 +332,30 @@ test_that("BCF print method", {
   out_mc <- capture.output(print(bcf_model_mc))
   expect_true(any(grepl("2 chains of", out_mc, fixed = TRUE)))
   expect_true(any(grepl("thinning", out_mc, fixed = TRUE)))
+
+  # --- Probit outcome model + removed probit_outcome_model error ---
+  y_bin <- as.numeric(y_train > median(y_train))
+  bcf_model_probit <- bcf(
+    X_train = X_train, y_train = y_bin, Z_train = Z_train,
+    propensity_train = pi_train,
+    num_gfr = 0, num_burnin = 5, num_mcmc = 5,
+    general_params = list(
+      outcome_model = OutcomeModel(outcome = "binary", link = "probit"),
+      sample_sigma2_global = FALSE
+    )
+  )
+  out_probit <- capture.output(print(bcf_model_probit))
+  expect_true(any(grepl("with a probit link", out_probit, fixed = TRUE)))
+
+  expect_error(
+    bcf(
+      X_train = X_train, y_train = y_bin, Z_train = Z_train,
+      propensity_train = pi_train,
+      num_gfr = 0, num_burnin = 5, num_mcmc = 5,
+      general_params = list(probit_outcome_model = TRUE)
+    ),
+    "probit_outcome_model"
+  )
 })
 
 test_that("BCF summary method", {

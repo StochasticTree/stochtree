@@ -197,8 +197,7 @@ class BARTModel:
         - **keep_gfr** (*bool*): Whether or not "warm-start" / grow-from-root samples should be included in predictions. Defaults to ``False``. Ignored if ``num_mcmc == 0``.
         - **keep_every** (*int*): How many iterations of the burned-in MCMC sampler should be run before forests and parameters are retained. Defaults to ``1``. Setting ``keep_every = k`` for some ``k > 1`` will "thin" the MCMC samples by retaining every ``k``-th sample, rather than every sample. This can reduce the autocorrelation of the MCMC samples.
         - **num_chains** (*int*): How many independent MCMC chains should be sampled. If ``num_mcmc = 0``, this is ignored. If ``num_gfr = 0``, each chain is run from root for ``num_mcmc * keep_every + num_burnin`` iterations, with ``num_mcmc`` samples retained. If ``num_gfr > 0``, each MCMC chain will be initialized from a separate GFR ensemble, with the requirement that ``num_gfr >= num_chains``. Defaults to ``1``. When ``num_chains > 1``, samples from all chains are stored consecutively (chain 1 first, then chain 2, etc.). See the multi-chain vignettes for details.
-        - **outcome_model** (*stochtree.OutcomeModel*): An object of class ``OutcomeModel`` specifying the outcome model. Default: ``OutcomeModel(outcome="continuous", link="identity")``. Pre-empts the deprecated ``probit_outcome_model`` parameter if specified.
-        - **probit_outcome_model** (*bool*): Deprecated in favor of ``outcome_model``. Whether or not the outcome should be modeled as explicitly binary via a probit link. If ``True``, ``y`` must only contain the values ``0`` and ``1``. Default: ``False``.
+        - **outcome_model** (*stochtree.OutcomeModel*): An object of class ``OutcomeModel`` specifying the outcome model. Default: ``OutcomeModel(outcome="continuous", link="identity")``.
         - **num_threads** (*int*): Number of threads to use in the GFR and MCMC algorithms, as well as prediction. Defaults to ``1`` (single-threaded). Set to ``-1`` to use the maximum number of available threads, or a positive integer for a specific count. OpenMP must be available for values other than ``1``.
 
         **mean_forest_params keys**
@@ -242,6 +241,11 @@ class BARTModel:
         - **variance_prior_scale** (*float*): Scale parameter for the inverse-gamma prior on the variance of the random effects "group parameter". Default: ``1``.
         """
         # Update general BART parameters
+        if isinstance(general_params, dict) and "probit_outcome_model" in general_params:
+            raise ValueError(
+                "`probit_outcome_model` has been removed from `general_params`. "
+                "Please use `general_params={'outcome_model': OutcomeModel(outcome='binary', link='probit')}` instead."
+            )
         general_params_default = {
             "cutpoint_grid_size": 100,
             "standardize": True,
@@ -256,7 +260,6 @@ class BARTModel:
             "keep_every": 1,
             "num_chains": 1,
             "outcome_model": OutcomeModel(outcome="continuous", link="identity"),
-            "probit_outcome_model": False,
             "num_threads": 1,
         }
         general_params_updated = _preprocess_params(
@@ -329,7 +332,6 @@ class BARTModel:
         keep_gfr = general_params_updated["keep_gfr"]
         keep_every = general_params_updated["keep_every"]
         num_chains = general_params_updated["num_chains"]
-        self.probit_outcome_model = general_params_updated["probit_outcome_model"]
         self.outcome_model = general_params_updated["outcome_model"]
         num_threads = general_params_updated["num_threads"]
 
@@ -381,16 +383,6 @@ class BARTModel:
         rfx_group_parameter_prior_cov = rfx_params_updated["group_parameter_prior_cov"]
         rfx_variance_prior_shape = rfx_params_updated["variance_prior_shape"]
         rfx_variance_prior_scale = rfx_params_updated["variance_prior_scale"]
-
-        # Raise a deprecation warning to use `outcome_model` if `probit_outcome_model = TRUE` is specified
-        if self.probit_outcome_model:
-            warnings.warn(
-                "Specifying a probit link through `general_params = {'probit_outcome_model': True}` is deprecated and will be removed in a future version. Please use `general_params = {outcome_model = OutcomeModel(outcome = 'binary', link = 'probit')}` instead.",
-                DeprecationWarning,
-            )
-        # TODO: think about validation and deprecation flow for probit_outcome_model
-        # outcome_model_specified = True if "outcome_model" in general_params.keys() and general_params["outcome_model"] else False
-        # probit_specified = True if "probit_outcome_model" in general_params.keys() and general_params["probit_outcome_model"] else False
 
         # Unpack outcome model details
         link_is_linear = False
@@ -3188,7 +3180,6 @@ class BARTModel:
         bart_json.add_integer("num_samples", self.num_samples)
         bart_json.add_integer("num_basis", self.num_basis)
         bart_json.add_boolean("requires_basis", self.has_basis)
-        bart_json.add_boolean("probit_outcome_model", self.probit_outcome_model)
         bart_json.add_string("outcome", self.outcome_model.outcome, "outcome_model")
         bart_json.add_string("link", self.outcome_model.link, "outcome_model")
         bart_json.add_string("rfx_model_spec", self.rfx_model_spec)
@@ -3311,15 +3302,21 @@ class BARTModel:
                 f"Re-save your model to suppress this warning."
             )
 
-        if "probit_outcome_model" in _raw:
-            self.probit_outcome_model = bart_json.get_boolean("probit_outcome_model")
-        else:
-            self.probit_outcome_model = False
-
         _outcome_model_raw = _raw.get("outcome_model", {})
-        if "outcome" in _outcome_model_raw and "link" in _outcome_model_raw:
+        if (
+            isinstance(_outcome_model_raw, dict)
+            and "outcome" in _outcome_model_raw
+            and "link" in _outcome_model_raw
+        ):
             outcome_model_outcome = bart_json.get_string("outcome", "outcome_model")
             outcome_model_link = bart_json.get_string("link", "outcome_model")
+        elif "probit_outcome_model" in _raw:
+            if bart_json.get_boolean("probit_outcome_model"):
+                outcome_model_outcome = "binary"
+                outcome_model_link = "probit"
+            else:
+                outcome_model_outcome = "continuous"
+                outcome_model_link = "identity"
         else:
             outcome_model_outcome = "continuous"
             outcome_model_link = "identity"
@@ -3510,19 +3507,23 @@ class BARTModel:
                 f"Re-save your model to suppress this warning."
             )
 
-        if "probit_outcome_model" in _raw:
-            self.probit_outcome_model = json_object_default.get_boolean(
-                "probit_outcome_model"
-            )
-        else:
-            self.probit_outcome_model = False
-
         _outcome_model_raw = _raw.get("outcome_model", {})
-        if "outcome" in _outcome_model_raw and "link" in _outcome_model_raw:
+        if (
+            isinstance(_outcome_model_raw, dict)
+            and "outcome" in _outcome_model_raw
+            and "link" in _outcome_model_raw
+        ):
             outcome_model_outcome = json_object_default.get_string(
                 "outcome", "outcome_model"
             )
             outcome_model_link = json_object_default.get_string("link", "outcome_model")
+        elif "probit_outcome_model" in _raw:
+            if json_object_default.get_boolean("probit_outcome_model"):
+                outcome_model_outcome = "binary"
+                outcome_model_link = "probit"
+            else:
+                outcome_model_outcome = "continuous"
+                outcome_model_link = "identity"
         else:
             outcome_model_outcome = "continuous"
             outcome_model_link = "identity"
@@ -3873,23 +3874,45 @@ class BARTModel:
             else:
                 output_str = f"BARTModel run with {model_terms[0]}"
             # Outcome model details
+            is_probit = (
+                self.outcome_model.outcome == "binary"
+                and self.outcome_model.link == "probit"
+            )
+            is_binary_cloglog = (
+                self.outcome_model.outcome == "binary"
+                and self.outcome_model.link == "cloglog"
+            )
+            is_ordinal_cloglog = (
+                self.outcome_model.outcome == "ordinal"
+                and self.outcome_model.link == "cloglog"
+            )
+            if is_ordinal_cloglog:
+                outcome_model_summary = (
+                    f"Ordinal outcome with {self.cloglog_num_categories} categories "
+                    f"was modeled with a complementary log-log (cloglog) link function"
+                )
+            elif is_binary_cloglog:
+                outcome_model_summary = (
+                    "Binary outcome was modeled with a complementary log-log (cloglog) link function"
+                )
+            elif is_probit:
+                outcome_model_summary = (
+                    "Binary outcome was modeled with a probit link function"
+                )
+            else:
+                outcome_model_summary = "Continuous outcome was modeled as Gaussian"
             if self.has_basis:
                 output_str += (
-                    f"\nOutcome was modeled "
-                    f"{'with a probit link' if self.probit_outcome_model else 'as gaussian'} "
+                    f"\n{outcome_model_summary} "
                     f"with a leaf regression prior with {self.num_basis} bases for the mean forest"
                 )
             elif self.include_mean_forest:
                 output_str += (
-                    f"\nOutcome was modeled "
-                    f"{'with a probit link' if self.probit_outcome_model else 'as gaussian'} "
+                    f"\n{outcome_model_summary} "
                     f"with a constant leaf prior for the mean forest"
                 )
             else:
-                output_str += (
-                    f"\nOutcome was modeled "
-                    f"{'with a probit link' if self.probit_outcome_model else 'as gaussian'} "
-                )
+                output_str += f"\n{outcome_model_summary}"
             # Standardization details
             if self.standardize:
                 output_str += f"\nOutcome was standardized"

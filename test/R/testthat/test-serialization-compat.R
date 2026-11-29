@@ -334,3 +334,44 @@ test_that("BCF loads with multiple missing optional fields simultaneously", {
   # At least the preprocessor_metadata warning should fire
   expect_true(any(grepl("preprocessor|preprocess", warns, ignore.case = TRUE)))
 })
+
+test_that("BART and BCF legacy 'probit_outcome_model' JSON field maps to OutcomeModel", {
+  skip_on_cran()
+  skip_if_not_installed("jsonlite")
+
+  # BART legacy probit JSON
+  bart_obj <- read_fixture_json("bart_mcmc.json")
+  bart_obj[["outcome_model"]] <- NULL
+  bart_obj[["probit_outcome_model"]] <- TRUE
+  bart_json_probit <- write_json_string(bart_obj)
+
+  m_bart <- createBARTModelFromJsonString(bart_json_probit)
+  expect_equal(m_bart$model_params$outcome_model$outcome, "binary")
+  expect_equal(m_bart$model_params$outcome_model$link, "probit")
+  expect_true(any(grepl("probit link", capture.output(print(m_bart)), fixed = TRUE)))
+  expect_true(any(grepl("probit link", capture.output(summary(m_bart)), fixed = TRUE)))
+
+  m_bart_comb <- createBARTModelFromCombinedJsonString(list(bart_json_probit))
+  expect_equal(m_bart_comb$model_params$outcome_model$outcome, "binary")
+  expect_equal(m_bart_comb$model_params$outcome_model$link, "probit")
+
+  # Resaving should no longer write probit_outcome_model
+  resaved_bart <- jsonlite::fromJSON(saveBARTModelToJsonString(m_bart), simplifyVector = FALSE)
+  expect_null(resaved_bart[["probit_outcome_model"]])
+
+  # BCF legacy probit JSON
+  bcf_obj <- read_fixture_json("bcf_mcmc.json")
+  bcf_obj[["outcome_model"]] <- NULL
+  bcf_obj[["probit_outcome_model"]] <- TRUE
+  bcf_json_probit <- write_json_string(bcf_obj)
+
+  m_bcf <- createBCFModelFromJsonString(bcf_json_probit)
+  expect_equal(m_bcf$model_params$outcome_model$outcome, "binary")
+  expect_equal(m_bcf$model_params$outcome_model$link, "probit")
+  expect_true(any(grepl("with a probit link", capture.output(print(m_bcf)), fixed = TRUE)))
+  expect_true(any(grepl("with a probit link", capture.output(summary(m_bcf)), fixed = TRUE)))
+
+  m_bcf_comb <- createBCFModelFromCombinedJsonString(list(bcf_json_probit))
+  expect_equal(m_bcf_comb$model_params$outcome_model$outcome, "binary")
+  expect_equal(m_bcf_comb$model_params$outcome_model$link, "probit")
+})

@@ -170,6 +170,34 @@ class TestBARTBackwardCompat:
         preds = m.predict(X)
         assert preds["y_hat"].shape[0] == 20
 
+    def test_legacy_probit_outcome_model_field(self):
+        """Legacy BART JSON with 'probit_outcome_model' (no 'outcome_model') maps to OutcomeModel."""
+        fixture_obj = _load_fixture("bart_mcmc.json")
+        obj_probit = dict(fixture_obj)
+        obj_probit.pop("outcome_model", None)
+        obj_probit["probit_outcome_model"] = True
+        json_probit = _to_json_string(obj_probit)
+
+        for loader in ("single", "list"):
+            m = BARTModel()
+            if loader == "single":
+                m.from_json(json_probit)
+            else:
+                m.from_json_string_list([json_probit])
+            assert m.outcome_model.outcome == "binary"
+            assert m.outcome_model.link == "probit"
+            assert "probit link" in str(m)
+
+        obj_gauss = dict(fixture_obj)
+        obj_gauss.pop("outcome_model", None)
+        obj_gauss["probit_outcome_model"] = False
+        m_gauss = BARTModel()
+        m_gauss.from_json(_to_json_string(obj_gauss))
+        assert m_gauss.outcome_model.outcome == "continuous"
+        assert m_gauss.outcome_model.link == "identity"
+        assert "Gaussian" in str(m_gauss)
+        assert "probit_outcome_model" not in json.loads(m_gauss.to_json())
+
 
 # ===========================================================================
 # BCF backward-compat: missing optional fields
@@ -300,6 +328,33 @@ class TestBCFBackwardCompat:
         m = BCFModel()
         m.from_json(json_str)
         assert m.treatment_dim == 1
+
+    def test_legacy_probit_outcome_model_field(self):
+        """Legacy BCF JSON with 'probit_outcome_model' (no 'outcome_model') maps to OutcomeModel."""
+        fixture_obj = _load_fixture("bcf_mcmc.json")
+        obj_probit = dict(fixture_obj)
+        obj_probit.pop("outcome_model", None)
+        obj_probit["probit_outcome_model"] = True
+        json_probit = _to_json_string(obj_probit)
+
+        for loader in ("single", "list"):
+            m = BCFModel()
+            if loader == "single":
+                m.from_json(json_probit)
+            else:
+                m.from_json_string_list([json_probit])
+            assert m.outcome_model.outcome == "binary"
+            assert m.outcome_model.link == "probit"
+            assert "with a probit link" in str(m)
+
+        obj_gauss = dict(fixture_obj)
+        obj_gauss.pop("outcome_model", None)
+        obj_gauss["probit_outcome_model"] = False
+        m_gauss = BCFModel()
+        m_gauss.from_json(_to_json_string(obj_gauss))
+        assert m_gauss.outcome_model.outcome == "continuous"
+        assert m_gauss.outcome_model.link == "identity"
+        assert "as gaussian" in str(m_gauss)
 
 
 # Attributes the BCF JSON contract must preserve across a round-trip: the

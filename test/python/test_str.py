@@ -5,7 +5,7 @@ import numpy as np
 import pytest
 from sklearn.model_selection import train_test_split
 
-from stochtree import BARTModel, BCFModel
+from stochtree import BARTModel, BCFModel, OutcomeModel
 
 
 @pytest.fixture(scope="module")
@@ -220,6 +220,86 @@ class TestBARTModelStr:
         s = str(model)
         assert "2 chains" in s
         assert "thinning" in s
+
+    def test_outcome_models_in_str_and_summary(self, bart_data):
+        """__str__ and summary() reflect OutcomeModel (continuous, probit, binary/ordinal cloglog)."""
+        assert "Continuous outcome was modeled as Gaussian" in self._fit_str(
+            bart_data["X_train"],
+            bart_data["y_train"],
+            OutcomeModel(outcome="continuous", link="identity"),
+        )
+
+        y_bin = (bart_data["y_train"] > np.median(bart_data["y_train"])).astype(float)
+        model_probit = BARTModel()
+        model_probit.sample(
+            X_train=bart_data["X_train"],
+            y_train=y_bin,
+            num_gfr=0,
+            num_burnin=5,
+            num_mcmc=5,
+            general_params={
+                "outcome_model": OutcomeModel(outcome="binary", link="probit"),
+                "sample_sigma2_global": False,
+            },
+            mean_forest_params={"sample_sigma2_leaf": False},
+        )
+        assert "Binary outcome was modeled with a probit link function" in str(model_probit)
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            model_probit.summary()
+        assert "Binary outcome was modeled with a probit link function" in buf.getvalue()
+
+        assert (
+            "Binary outcome was modeled with a complementary log-log (cloglog) link function"
+            in self._fit_str(
+                bart_data["X_train"],
+                y_bin,
+                OutcomeModel(outcome="binary", link="cloglog"),
+            )
+        )
+
+        y_ord = np.digitize(
+            bart_data["y_train"],
+            np.quantile(bart_data["y_train"], [1 / 3, 2 / 3]),
+        ).astype(float) + 1.0
+        assert (
+            "Ordinal outcome with 3 categories was modeled with a complementary log-log (cloglog) link function"
+            in self._fit_str(
+                bart_data["X_train"],
+                y_ord,
+                OutcomeModel(outcome="ordinal", link="cloglog"),
+            )
+        )
+
+    @staticmethod
+    def _fit_str(X_train, y_train, outcome_model):
+        model = BARTModel()
+        model.sample(
+            X_train=X_train,
+            y_train=y_train,
+            num_gfr=0,
+            num_burnin=5,
+            num_mcmc=5,
+            general_params={
+                "outcome_model": outcome_model,
+                "sample_sigma2_global": False,
+            },
+            mean_forest_params={"sample_sigma2_leaf": False},
+        )
+        return str(model)
+
+    def test_removed_probit_outcome_model_raises(self, bart_data):
+        """Passing removed probit_outcome_model in general_params raises ValueError."""
+        model = BARTModel()
+        with pytest.raises(ValueError, match="probit_outcome_model"):
+            model.sample(
+                X_train=bart_data["X_train"],
+                y_train=(bart_data["y_train"] > 0).astype(float),
+                num_gfr=0,
+                num_burnin=5,
+                num_mcmc=5,
+                general_params={"probit_outcome_model": True},
+            )
 
 
 class TestBARTModelSummary:
@@ -451,6 +531,44 @@ class TestBCFModelStr:
         s = str(model)
         assert "2 chains" in s
         assert "thinning" in s
+
+    def test_probit_outcome_model_in_str_and_summary(self, bcf_data):
+        """BCF __str__ and summary() reflect OutcomeModel(outcome='binary', link='probit')."""
+        y_bin = (bcf_data["y_train"] > np.median(bcf_data["y_train"])).astype(float)
+        model = BCFModel()
+        model.sample(
+            X_train=bcf_data["X_train"],
+            Z_train=bcf_data["Z_train"],
+            y_train=y_bin,
+            propensity_train=bcf_data["pi_train"],
+            num_gfr=0,
+            num_burnin=5,
+            num_mcmc=5,
+            general_params={
+                "outcome_model": OutcomeModel(outcome="binary", link="probit"),
+                "sample_sigma2_global": False,
+            },
+        )
+        assert "Outcome was modeled with a probit link" in str(model)
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            model.summary()
+        assert "Outcome was modeled with a probit link" in buf.getvalue()
+
+    def test_removed_probit_outcome_model_raises(self, bcf_data):
+        """Passing removed probit_outcome_model in general_params raises ValueError."""
+        model = BCFModel()
+        with pytest.raises(ValueError, match="probit_outcome_model"):
+            model.sample(
+                X_train=bcf_data["X_train"],
+                Z_train=bcf_data["Z_train"],
+                y_train=(bcf_data["y_train"] > 0).astype(float),
+                propensity_train=bcf_data["pi_train"],
+                num_gfr=0,
+                num_burnin=5,
+                num_mcmc=5,
+                general_params={"probit_outcome_model": True},
+            )
 
 
 class TestBCFModelSummary:
