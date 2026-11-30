@@ -237,7 +237,7 @@ class BCFModel:
         - **sample_sigma2_leaf** (*bool*): Whether or not to update the ``tau`` leaf scale variance parameter based on ``IG(sigma2_leaf_shape, sigma2_leaf_scale)``. Cannot currently be set to ``True`` if ``basis_train`` has more than one column. Defaults to ``True``.
         - **sigma2_leaf_init** (*float*): Starting value of leaf node scale parameter. Calibrated internally as ``1/num_trees`` if not set here.
         - **sigma2_leaf_shape** (*float*): Shape parameter in the ``IG(sigma2_leaf_shape, sigma2_leaf_scale)`` leaf node parameter variance model. Defaults to ``3``.
-        - **sigma2_leaf_scale** (*float*): Scale parameter in the ``IG(sigma2_leaf_shape, sigma2_leaf_scale)`` leaf node parameter variance model. Calibrated internally as ``0.5/num_trees`` if not set here.
+        - **sigma2_leaf_scale** (*float*): Scale parameter in the ``IG(sigma2_leaf_shape, sigma2_leaf_scale)`` leaf node parameter variance model. Calibrated internally as ``np.var(y_train) / num_trees`` for continuous outcomes (``1 / num_trees`` when ``standardize = True``) and ``1 / num_trees`` for binary probit outcomes if not set here.
         - **keep_vars** (*list* or *np.array*): Variable names or column indices to include in the prognostic (``mu(X)``) forest. Defaults to ``None``.
         - **drop_vars** (*list* or *np.array*): Variable names or column indices to exclude from the prognostic (``mu(X)``) forest. Defaults to ``None``. Ignored if ``keep_vars`` is also set.
         - **num_features_subsample** (*int*): How many features to subsample when growing each tree for the GFR algorithm. Defaults to the number of features in the training dataset.
@@ -252,7 +252,7 @@ class BCFModel:
         - **sample_sigma2_leaf** (*bool*): Whether or not to update the ``tau`` leaf scale variance parameter based on ``IG(sigma2_leaf_shape, sigma2_leaf_scale)``. Cannot currently be set to ``True`` if ``basis_train`` has more than one column. Defaults to ``False``.
         - **sigma2_leaf_init** (*float*): Starting value of leaf node scale parameter. Calibrated internally as ``0.5 * np.var(y) / num_trees`` if not set here (``0.5 / num_trees`` if ``y`` is continuous and ``standardize = True``).
         - **sigma2_leaf_shape** (*float*): Shape parameter in the ``IG(sigma2_leaf_shape, sigma2_leaf_scale)`` leaf node parameter variance model. Defaults to ``3``.
-        - **sigma2_leaf_scale** (*float*): Scale parameter in the ``IG(sigma2_leaf_shape, sigma2_leaf_scale)`` leaf node parameter variance model. Calibrated internally as ``0.5/num_trees`` if not set here.
+        - **sigma2_leaf_scale** (*float*): Scale parameter in the ``IG(sigma2_leaf_shape, sigma2_leaf_scale)`` leaf node parameter variance model. Calibrated internally as ``0.5 * np.var(y_train) / num_trees`` for continuous outcomes (``0.5 / num_trees`` when ``standardize = True``) and ``0.5 / num_trees`` for binary probit outcomes if not set here.
         - **delta_max** (*float*): Maximum plausible conditional distributional treatment effect (``P(Y(1)=1|X) - P(Y(0)=1|X)``) for binary outcomes under a probit model. Must be > 0 and < 1. Defaults to ``0.9``. Ignored if ``sigma2_leaf_init`` is set directly.
         - **keep_vars** (*list* or *np.array*): Variable names or column indices to include in the treatment effect (``tau(X)``) forest. Defaults to ``None``.
         - **drop_vars** (*list* or *np.array*): Variable names or column indices to exclude from the treatment effect (``tau(X)``) forest. Defaults to ``None``. Ignored if ``keep_vars`` is also set.

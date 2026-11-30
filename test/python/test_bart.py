@@ -3,7 +3,7 @@ import pandas as pd
 import pytest
 from sklearn.model_selection import train_test_split
 
-from stochtree import BARTModel, OutcomeModel
+from stochtree import BARTModel, Forest, LeafVarianceModel, OutcomeModel, RNG
 
 
 class TestBART:
@@ -1749,3 +1749,90 @@ class TestBARTFloat32:
         pred32 = bart32.predict(X=self.X_test, rfx_group_ids=group_ids_test, rfx_basis=rfx_basis_test)
         pred64 = bart32.predict(X=self.X_test.astype(np.float64), rfx_group_ids=group_ids_test, rfx_basis=rfx_basis_test.astype(np.float64))
         np.testing.assert_allclose(pred32["y_hat"], pred64["y_hat"], rtol=1e-4, atol=1e-6)
+
+
+class TestLeafVariancePrior:
+    def test_leaf_variance_model_uses_ig_shape_scale(self):
+        a = 3.0
+        b = 1.0
+        num_trees = 1
+        leaf = 0.1
+
+        forest = Forest(num_trees, 1, True)
+        forest.set_root_leaves(leaf)
+        expected_shape = a + 0.5 * num_trees
+        expected_scale = b + 0.5 * num_trees * (leaf**2)
+
+        rng = RNG(12345)
+        model = LeafVarianceModel()
+        n_draws = 20000
+        draws = np.array(
+            [model.sample_one_iteration(forest, rng, a, b) for _ in range(n_draws)]
+        )
+        prec = 1.0 / draws
+        expected_mean = expected_shape / expected_scale
+        mean_mcse = np.sqrt(expected_shape / n_draws) / expected_scale
+        assert abs(prec.mean() - expected_mean) < 6.0 * mean_mcse
+
+    def test_bart_continuous_default_sigma2_leaf_scale(self):
+        rng = np.random.default_rng(42)
+        X = rng.uniform(0, 1, (80, 3))
+        y = 3.0 * X[:, 0] + rng.normal(0, 1.5, 80)
+        num_trees = 20
+
+        m_def_std = BARTModel()
+        m_def_std.sample(
+            X_train=X,
+            y_train=y,
+            num_gfr=0,
+            num_burnin=5,
+            num_mcmc=10,
+            general_params={"standardize": True, "random_seed": 7},
+            mean_forest_params={"num_trees": num_trees, "sample_sigma2_leaf": True},
+        )
+        m_exp_std = BARTModel()
+        m_exp_std.sample(
+            X_train=X,
+            y_train=y,
+            num_gfr=0,
+            num_burnin=5,
+            num_mcmc=10,
+            general_params={"standardize": True, "random_seed": 7},
+            mean_forest_params={
+                "num_trees": num_trees,
+                "sample_sigma2_leaf": True,
+                "sigma2_leaf_scale": 0.5 / num_trees,
+            },
+        )
+        np.testing.assert_allclose(
+            m_def_std.leaf_scale_samples, m_exp_std.leaf_scale_samples
+        )
+
+        m_def_unstd = BARTModel()
+        m_def_unstd.sample(
+            X_train=X,
+            y_train=y,
+            num_gfr=0,
+            num_burnin=5,
+            num_mcmc=10,
+            general_params={"standardize": False, "random_seed": 7},
+            mean_forest_params={"num_trees": num_trees, "sample_sigma2_leaf": True},
+        )
+        m_exp_unstd = BARTModel()
+        m_exp_unstd.sample(
+            X_train=X,
+            y_train=y,
+            num_gfr=0,
+            num_burnin=5,
+            num_mcmc=10,
+            general_params={"standardize": False, "random_seed": 7},
+            mean_forest_params={
+                "num_trees": num_trees,
+                "sample_sigma2_leaf": True,
+                "sigma2_leaf_scale": np.var(y) / (2 * num_trees),
+            },
+        )
+        np.testing.assert_allclose(
+            m_def_unstd.leaf_scale_samples, m_exp_unstd.leaf_scale_samples
+        )
+

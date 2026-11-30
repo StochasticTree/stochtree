@@ -1192,3 +1192,81 @@ test_that("BART with standardize = FALSE handles nonzero outcome mean", {
   expect_lt(rmse_unstd, 1.0)
   expect_equal(mean(m_unstd$sigma2_global_samples), mean(m_std$sigma2_global_samples), tolerance = 0.35)
 })
+
+test_that("Leaf variance conditional uses IG(shape, scale) and BART default scale is var(resid)/(2*m)", {
+  skip_on_cran()
+
+  a <- 3.0
+  b <- 1.0
+  num_trees <- 1
+  leaf <- 0.1
+  forest <- createForest(num_trees, 1, TRUE, FALSE)
+  forest$set_root_leaves(leaf)
+  rng <- createCppRNG(12345)
+  n_draws <- 20000
+  draws <- vapply(
+    seq_len(n_draws),
+    function(i) sampleLeafVarianceOneIteration(forest, rng, a, b),
+    numeric(1)
+  )
+  prec <- 1.0 / draws
+  expected_shape <- a + 0.5 * num_trees
+  expected_scale <- b + 0.5 * num_trees * (leaf^2)
+  expected_mean <- expected_shape / expected_scale
+  mean_mcse <- sqrt(expected_shape / n_draws) / expected_scale
+  expect_lt(abs(mean(prec) - expected_mean), 6.0 * mean_mcse)
+
+  set.seed(42)
+  X <- matrix(runif(80 * 3), ncol = 3)
+  y <- 3.0 * X[, 1] + rnorm(80, 0, 1.5)
+  m_trees <- 20
+
+  m_def_std <- bart(
+    X_train = X,
+    y_train = y,
+    num_gfr = 0,
+    num_burnin = 5,
+    num_mcmc = 10,
+    general_params = list(standardize = TRUE, random_seed = 7),
+    mean_forest_params = list(num_trees = m_trees, sample_sigma2_leaf = TRUE)
+  )
+  m_exp_std <- bart(
+    X_train = X,
+    y_train = y,
+    num_gfr = 0,
+    num_burnin = 5,
+    num_mcmc = 10,
+    general_params = list(standardize = TRUE, random_seed = 7),
+    mean_forest_params = list(
+      num_trees = m_trees,
+      sample_sigma2_leaf = TRUE,
+      sigma2_leaf_scale = 0.5 / m_trees
+    )
+  )
+  expect_equal(m_def_std$sigma2_leaf_samples, m_exp_std$sigma2_leaf_samples)
+
+  m_def_unstd <- bart(
+    X_train = X,
+    y_train = y,
+    num_gfr = 0,
+    num_burnin = 5,
+    num_mcmc = 10,
+    general_params = list(standardize = FALSE, random_seed = 7),
+    mean_forest_params = list(num_trees = m_trees, sample_sigma2_leaf = TRUE)
+  )
+  m_exp_unstd <- bart(
+    X_train = X,
+    y_train = y,
+    num_gfr = 0,
+    num_burnin = 5,
+    num_mcmc = 10,
+    general_params = list(standardize = FALSE, random_seed = 7),
+    mean_forest_params = list(
+      num_trees = m_trees,
+      sample_sigma2_leaf = TRUE,
+      sigma2_leaf_scale = var(y) / (2 * m_trees)
+    )
+  )
+  expect_equal(m_def_unstd$sigma2_leaf_samples, m_exp_unstd$sigma2_leaf_samples)
+})
+

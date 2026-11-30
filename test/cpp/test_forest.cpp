@@ -10,6 +10,8 @@
 #include <stochtree/partition_tracker.h>
 #include <stochtree/tree.h>
 #include <stochtree/tree_sampler.h>
+#include <stochtree/variance_model.h>
+#include <cmath>
 #include <functional>
 #include <iostream>
 #include <memory>
@@ -224,4 +226,46 @@ TEST(Forest, UpdateResidualEntireForest) {
     ASSERT_DOUBLE_EQ(tracker.GetSamplePrediction(i), 3.0);
   }
 }
+
+TEST(Forest, LeafVarianceConditional) {
+  int num_trees = 3;
+  StochTree::TreeEnsemble ensemble(num_trees, 1, true);
+  ensemble.SetLeafValue(2.0);  // L = 3 leaves, sum of squared leaves S = 3 * 4.0 = 12.0
+
+  StochTree::LeafNodeHomoskedasticVarianceModel model;
+  const double a = 3.0;
+  const double b = 1.5;
+  const double expected_shape = a + 0.5 * num_trees;  // 4.5
+  const double expected_scale = b + 0.5 * 12.0;       // 7.5
+
+  EXPECT_DOUBLE_EQ(model.PosteriorShape(&ensemble, a, b), expected_shape);
+  EXPECT_DOUBLE_EQ(model.PosteriorScale(&ensemble, a, b), expected_scale);
+
+  // Check zero leaf values leave prior parameters unhalved
+  StochTree::TreeEnsemble zero_ensemble(num_trees, 1, true);
+  zero_ensemble.SetLeafValue(0.0);
+  EXPECT_DOUBLE_EQ(model.PosteriorShape(&zero_ensemble, a, b), a + 0.5 * num_trees);
+  EXPECT_DOUBLE_EQ(model.PosteriorScale(&zero_ensemble, a, b), b);
+
+  // Verify sampled precision 1/tau ~ Gamma(expected_shape, expected_scale)
+  std::mt19937 gen(20261129);
+  const int draws = 20000;
+  double sum_prec = 0.0;
+  double sum_prec_sq = 0.0;
+  for (int i = 0; i < draws; i++) {
+    double tau = model.SampleVarianceParameter(&ensemble, a, b, gen);
+    ASSERT_TRUE(std::isfinite(tau));
+    ASSERT_GT(tau, 0.0);
+    double prec = 1.0 / tau;
+    sum_prec += prec;
+    sum_prec_sq += prec * prec;
+  }
+  const double mean = expected_shape / expected_scale;
+  const double second_moment = expected_shape * (expected_shape + 1.0) / (expected_scale * expected_scale);
+  const double mean_se = std::sqrt(expected_shape / draws) / expected_scale;
+  const double second_moment_se = std::sqrt(expected_shape * (expected_shape + 1.0) * (4.0 * expected_shape + 6.0) / draws) / (expected_scale * expected_scale);
+  EXPECT_NEAR(sum_prec / draws, mean, 6.0 * mean_se);
+  EXPECT_NEAR(sum_prec_sq / draws, second_moment, 6.0 * second_moment_se);
+}
+
 
