@@ -1193,34 +1193,44 @@ test_that("BART with standardize = FALSE handles nonzero outcome mean", {
   expect_equal(mean(m_unstd$sigma2_global_samples), mean(m_std$sigma2_global_samples), tolerance = 0.35)
 })
 
-test_that("Leaf variance conditional uses IG(shape, scale) and BART default scale is var(resid)/(2*m)", {
-  skip_on_cran()
-
+test_that("Leaf variance conditional deterministically matches IG(a + L/2, b + S/2)", {
+  # 1. Exact draw-by-draw match with GlobalHomoskedasticVarianceModel when L == n and sum(leaf^2) == sum(r^2)
   a <- 3.0
-  b <- 1.0
-  num_trees <- 1
-  leaf <- 0.1
-  forest <- createForest(num_trees, 1, TRUE, FALSE)
-  forest$set_root_leaves(leaf)
-  rng <- createCppRNG(12345)
-  n_draws <- 20000
-  draws <- vapply(
-    seq_len(n_draws),
-    function(i) sampleLeafVarianceOneIteration(forest, rng, a, b),
-    numeric(1)
-  )
-  prec <- 1.0 / draws
-  expected_shape <- a + 0.5 * num_trees
-  expected_scale <- b + 0.5 * num_trees * (leaf^2)
-  expected_mean <- expected_shape / expected_scale
-  mean_mcse <- sqrt(expected_shape / n_draws) / expected_scale
-  expect_lt(abs(mean(prec) - expected_mean), 6.0 * mean_mcse)
+  b <- 1.5
+  forest <- createForest(3, 1, TRUE, FALSE)
+  forest$set_root_leaves(2.0)
+  dataset <- createForestDataset(matrix(0.0, nrow = 3, ncol = 1))
+  outcome <- createOutcome(rep(2.0, 3))
+
+  rng_leaf <- createCppRNG(12345)
+  rng_global <- createCppRNG(12345)
+  draws_leaf <- vapply(seq_len(10), function(i) sampleLeafVarianceOneIteration(forest, rng_leaf, a, b), numeric(1))
+  draws_global <- vapply(seq_len(10), function(i) sampleGlobalErrorVarianceOneIteration(outcome, dataset, rng_global, a, b), numeric(1))
+  expect_equal(draws_leaf, draws_global, tolerance = 0)
+
+  # 2. Exact invariance when trading (a, b) against (0.5 * L, 0.5 * sum(leaf^2)):
+  #    (L = 2, leaf = 2.0 -> S = 8.0, a = 3.0, b = 3.5) and
+  #    (L = 4, leaf = 1.5 -> S = 9.0, a = 2.0, b = 3.0) both yield IG(4.0, 7.5).
+  f1 <- createForest(2, 1, TRUE, FALSE)
+  f1$set_root_leaves(2.0)
+  f2 <- createForest(4, 1, TRUE, FALSE)
+  f2$set_root_leaves(1.5)
+  rng1 <- createCppRNG(54321)
+  rng2 <- createCppRNG(54321)
+  d1 <- vapply(seq_len(10), function(i) sampleLeafVarianceOneIteration(f1, rng1, 3.0, 3.5), numeric(1))
+  d2 <- vapply(seq_len(10), function(i) sampleLeafVarianceOneIteration(f2, rng2, 2.0, 3.0), numeric(1))
+  expect_equal(d1, d2, tolerance = 0)
+})
+
+test_that("BART continuous default sigma2_leaf_scale matches var(resid)/(2*m)", {
+  skip_on_cran()
 
   set.seed(42)
   X <- matrix(runif(80 * 3), ncol = 3)
   y <- 3.0 * X[, 1] + rnorm(80, 0, 1.5)
   m_trees <- 20
 
+  set.seed(7)
   m_def_std <- bart(
     X_train = X,
     y_train = y,
@@ -1230,6 +1240,7 @@ test_that("Leaf variance conditional uses IG(shape, scale) and BART default scal
     general_params = list(standardize = TRUE, random_seed = 7),
     mean_forest_params = list(num_trees = m_trees, sample_sigma2_leaf = TRUE)
   )
+  set.seed(7)
   m_exp_std <- bart(
     X_train = X,
     y_train = y,
@@ -1243,8 +1254,9 @@ test_that("Leaf variance conditional uses IG(shape, scale) and BART default scal
       sigma2_leaf_scale = 0.5 / m_trees
     )
   )
-  expect_equal(m_def_std$sigma2_leaf_samples, m_exp_std$sigma2_leaf_samples)
+  expect_equal(m_def_std$sigma2_leaf_samples, m_exp_std$sigma2_leaf_samples, tolerance = 0)
 
+  set.seed(7)
   m_def_unstd <- bart(
     X_train = X,
     y_train = y,
@@ -1254,6 +1266,7 @@ test_that("Leaf variance conditional uses IG(shape, scale) and BART default scal
     general_params = list(standardize = FALSE, random_seed = 7),
     mean_forest_params = list(num_trees = m_trees, sample_sigma2_leaf = TRUE)
   )
+  set.seed(7)
   m_exp_unstd <- bart(
     X_train = X,
     y_train = y,
@@ -1267,6 +1280,6 @@ test_that("Leaf variance conditional uses IG(shape, scale) and BART default scal
       sigma2_leaf_scale = var(y) / (2 * m_trees)
     )
   )
-  expect_equal(m_def_unstd$sigma2_leaf_samples, m_exp_unstd$sigma2_leaf_samples)
+  expect_equal(m_def_unstd$sigma2_leaf_samples, m_exp_unstd$sigma2_leaf_samples, tolerance = 0)
 })
 

@@ -11,7 +11,6 @@
 #include <stochtree/tree.h>
 #include <stochtree/tree_sampler.h>
 #include <stochtree/variance_model.h>
-#include <cmath>
 #include <functional>
 #include <iostream>
 #include <memory>
@@ -247,25 +246,15 @@ TEST(Forest, LeafVarianceConditional) {
   EXPECT_DOUBLE_EQ(model.PosteriorShape(&zero_ensemble, a, b), a + 0.5 * num_trees);
   EXPECT_DOUBLE_EQ(model.PosteriorScale(&zero_ensemble, a, b), b);
 
-  // Verify sampled precision 1/tau ~ Gamma(expected_shape, expected_scale)
-  std::mt19937 gen(20261129);
-  const int draws = 20000;
-  double sum_prec = 0.0;
-  double sum_prec_sq = 0.0;
-  for (int i = 0; i < draws; i++) {
-    double tau = model.SampleVarianceParameter(&ensemble, a, b, gen);
-    ASSERT_TRUE(std::isfinite(tau));
-    ASSERT_GT(tau, 0.0);
-    double prec = 1.0 / tau;
-    sum_prec += prec;
-    sum_prec_sq += prec * prec;
+  // Deterministic draw-by-draw equivalence against InverseGammaSampler(a + L/2, b + S/2)
+  StochTree::InverseGammaSampler ig_sampler;
+  std::mt19937 gen_model(20261129);
+  std::mt19937 gen_direct(20261129);
+  for (int i = 0; i < 10; i++) {
+    double tau_model = model.SampleVarianceParameter(&ensemble, a, b, gen_model);
+    double tau_direct = ig_sampler.Sample(expected_shape, expected_scale, gen_direct);
+    EXPECT_DOUBLE_EQ(tau_model, tau_direct);
   }
-  const double mean = expected_shape / expected_scale;
-  const double second_moment = expected_shape * (expected_shape + 1.0) / (expected_scale * expected_scale);
-  const double mean_se = std::sqrt(expected_shape / draws) / expected_scale;
-  const double second_moment_se = std::sqrt(expected_shape * (expected_shape + 1.0) * (4.0 * expected_shape + 6.0) / draws) / (expected_scale * expected_scale);
-  EXPECT_NEAR(sum_prec / draws, mean, 6.0 * mean_se);
-  EXPECT_NEAR(sum_prec_sq / draws, second_moment, 6.0 * second_moment_se);
 }
 
 
