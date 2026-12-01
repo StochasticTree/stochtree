@@ -1331,7 +1331,18 @@ class GlobalVarianceModelCpp {
     StochTree::ColumnVector* residual_ptr = residual.GetData();
     std::mt19937* rng_ptr = rng.GetRng();
     return var_model_.SampleVarianceParameter(residual_ptr->GetData(), a, b, *rng_ptr);
-  }  
+  }
+
+  double SampleOneIterationWeighted(ResidualCpp& residual, ForestDatasetCpp& dataset, RngCpp& rng, double a, double b) {
+    StochTree::ColumnVector* residual_ptr = residual.GetData();
+    StochTree::ForestDataset* dataset_ptr = dataset.GetDataset();
+    std::mt19937* rng_ptr = rng.GetRng();
+    if (dataset_ptr->HasVarWeights()) {
+      return var_model_.SampleVarianceParameter(residual_ptr->GetData(), dataset_ptr->GetVarWeights(), a, b, *rng_ptr);
+    } else {
+      return var_model_.SampleVarianceParameter(residual_ptr->GetData(), a, b, *rng_ptr);
+    }
+  }
 
  private:
   StochTree::GlobalHomoskedasticVarianceModel var_model_;
@@ -2511,7 +2522,8 @@ PYBIND11_MODULE(stochtree_cpp, m) {
 
   py::class_<GlobalVarianceModelCpp>(m, "GlobalVarianceModelCpp")
     .def(py::init<>())
-    .def("SampleOneIteration", &GlobalVarianceModelCpp::SampleOneIteration);
+    .def("SampleOneIteration", &GlobalVarianceModelCpp::SampleOneIteration)
+    .def("SampleOneIterationWeighted", &GlobalVarianceModelCpp::SampleOneIterationWeighted);
 
   py::class_<LeafVarianceModelCpp>(m, "LeafVarianceModelCpp")
     .def(py::init<>())

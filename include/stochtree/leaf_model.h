@@ -18,6 +18,7 @@
 #include <stochtree/prior.h>
 #include <stochtree/tree.h>
 
+#include <cmath>
 #include <random>
 #include <variant>
 
@@ -109,8 +110,9 @@ namespace StochTree {
  *    \mu_{\ell} \mid - \sim N\left(\frac{\tau s_{y,\ell}}{n_{\ell} \tau + \sigma^2}, \frac{\tau \sigma^2}{n_{\ell} \tau + \sigma^2}\right)
  *  \f]
  *
- * Now, consider the possibility that each observation carries a unique weight \f$w_i\f$. These could be "case weights" in a survey context or
- * individual-level variances ("heteroskedasticity"). These case weights transform the outcome distribution (and associated likelihood) to
+ * Now, consider the possibility that each observation carries a unique precision weight \f$w_i \ge 0\f$. These could be "case weights" in a survey context or
+ * inverse-variance weights under known heteroskedasticity (note that `ForestDataset` stores variance multipliers \f$v_i = 1 / w_i\f$ in `var_weights_`,
+ * with \f$v_i = +\infty\f$ representing \f$w_i = 0\f$). These weights transform the outcome distribution (and associated likelihood) to
  *
  *  \f[
  *    y_i \mid - \sim N\left(\mu(X_i), \frac{\sigma^2}{w_i}\right)
@@ -383,8 +385,10 @@ class GaussianConstantSuffStat {
   void IncrementSuffStat(ForestDataset& dataset, Eigen::VectorXd& outcome, ForestTracker& tracker, data_size_t row_idx, int tree_idx) {
     n += 1;
     if (dataset.HasVarWeights()) {
-      sum_w += 1/dataset.VarWeightValue(row_idx);
-      sum_yw += outcome(row_idx, 0)/dataset.VarWeightValue(row_idx);
+      double var_weight = dataset.VarWeightValue(row_idx);
+      double prec_weight = std::isinf(var_weight) ? 0.0 : (1.0 / var_weight);
+      sum_w += prec_weight;
+      sum_yw += outcome(row_idx, 0) * prec_weight;
     } else {
       sum_w += 1.0;
       sum_yw += outcome(row_idx, 0);
@@ -547,8 +551,10 @@ class GaussianUnivariateRegressionSuffStat {
   void IncrementSuffStat(ForestDataset& dataset, Eigen::VectorXd& outcome, ForestTracker& tracker, data_size_t row_idx, int tree_idx) {
     n += 1;
     if (dataset.HasVarWeights()) {
-      sum_xxw += dataset.BasisValue(row_idx, 0)*dataset.BasisValue(row_idx, 0)/dataset.VarWeightValue(row_idx);
-      sum_yxw += outcome(row_idx, 0)*dataset.BasisValue(row_idx, 0)/dataset.VarWeightValue(row_idx);
+      double var_weight = dataset.VarWeightValue(row_idx);
+      double prec_weight = std::isinf(var_weight) ? 0.0 : (1.0 / var_weight);
+      sum_xxw += dataset.BasisValue(row_idx, 0) * dataset.BasisValue(row_idx, 0) * prec_weight;
+      sum_yxw += outcome(row_idx, 0) * dataset.BasisValue(row_idx, 0) * prec_weight;
     } else {
       sum_xxw += dataset.BasisValue(row_idx, 0)*dataset.BasisValue(row_idx, 0);
       sum_yxw += outcome(row_idx, 0)*dataset.BasisValue(row_idx, 0);
@@ -702,10 +708,12 @@ class GaussianMultivariateRegressionSuffStat {
   void IncrementSuffStat(ForestDataset& dataset, Eigen::VectorXd& outcome, ForestTracker& tracker, data_size_t row_idx, int tree_idx) {
     n += 1;
     if (dataset.HasVarWeights()) {
+      double var_weight = dataset.VarWeightValue(row_idx);
+      double prec_weight = std::isinf(var_weight) ? 0.0 : (1.0 / var_weight);
       for (int i = 0; i < p; i++) {
-        ytWX(0,i) += outcome(row_idx, 0) * dataset.BasisValue(row_idx, i) / dataset.VarWeightValue(row_idx);
+        ytWX(0,i) += outcome(row_idx, 0) * dataset.BasisValue(row_idx, i) * prec_weight;
         for (int j = 0; j < p; j++) {
-          XtWX(i,j) += dataset.BasisValue(row_idx, i) * dataset.BasisValue(row_idx, j) / dataset.VarWeightValue(row_idx);
+          XtWX(i,j) += dataset.BasisValue(row_idx, i) * dataset.BasisValue(row_idx, j) * prec_weight;
         }
       }
     } else {

@@ -13,6 +13,7 @@
 #include <stochtree/variance_model.h>
 #include <functional>
 #include <iostream>
+#include <limits>
 #include <memory>
 
 TEST(Forest, UnivariateForestConstruction) {
@@ -255,6 +256,37 @@ TEST(Forest, LeafVarianceConditional) {
     double tau_direct = ig_sampler.Sample(expected_shape, expected_scale, gen_direct);
     EXPECT_DOUBLE_EQ(tau_model, tau_direct);
   }
+}
+
+TEST(Forest, VarianceWeightsAndZeroPrecision) {
+  const double inf = std::numeric_limits<double>::infinity();
+  int n = 3;
+  int p = 1;
+  std::vector<double> covariates = {0.1, 0.5, 0.9};
+  std::vector<double> outcome = {2.0, 10.0, 999.0};
+  // Precision weights w = [4.0, 0.5, 0.0] -> variance multipliers v = [0.25, 2.0, +inf]
+  std::vector<double> var_weights = {0.25, 2.0, inf};
+  std::vector<StochTree::FeatureType> feature_types(p, StochTree::FeatureType::kNumeric);
+
+  StochTree::ForestDataset dataset;
+  dataset.AddCovariates(covariates.data(), n, p, true);
+  dataset.AddVarianceWeights(var_weights.data(), n);
+  StochTree::ColumnVector residual(outcome.data(), n);
+  StochTree::ForestTracker tracker(dataset.GetCovariates(), feature_types, 1, n);
+
+  StochTree::GaussianConstantSuffStat stat;
+  for (int i = 0; i < n; i++) {
+    stat.IncrementSuffStat(dataset, residual.GetData(), tracker, i, 0);
+  }
+  EXPECT_EQ(stat.n, 3);
+  EXPECT_DOUBLE_EQ(stat.sum_w, 4.5);
+  EXPECT_DOUBLE_EQ(stat.sum_yw, 4.0 * 2.0 + 0.5 * 10.0);
+
+  StochTree::GlobalHomoskedasticVarianceModel global_var;
+  // Only 2 observations have finite variance weights (positive precision)
+  EXPECT_DOUBLE_EQ(global_var.PosteriorShape(residual.GetData(), dataset.GetVarWeights(), 1.5, 2.0), 1.5 + 0.5 * 2.0);
+  // Weighted sum of squares: 4.0 * 4.0 + 0.5 * 100.0 = 66.0
+  EXPECT_DOUBLE_EQ(global_var.PosteriorScale(residual.GetData(), dataset.GetVarWeights(), 1.5, 2.0), 2.0 + 0.5 * 66.0);
 }
 
 

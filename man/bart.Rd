@@ -63,8 +63,8 @@ that were not in the training set.}
 \item{observation_weights}{(Optional) Numeric vector of observation weights of length \code{nrow(X_train)}. Weights are
 applied as \code{y_i | - ~ N(mu(X_i), sigma^2 / w_i)}, so larger weights increase an observation's influence on the fit.
 All weights must be non-negative. Default: \code{NULL} (all observations equally weighted). Compatible with Gaussian
-(continuous/identity) and probit outcome models; not compatible with cloglog link functions. Note: these are
-referred to internally in the C++ layer as "variance weights" (\code{var_weights}), since they scale the residual variance.}
+(continuous/identity) and probit outcome models; not compatible with cloglog link functions. Internally, positive
+weights are converted to variance multipliers \code{1 / w_i} (and \code{w_i = 0} to \code{Inf}, contributing zero precision) in the C++ \code{var_weights} layer.}
 
 \item{num_gfr}{Number of "warm-start" iterations run using the grow-from-root algorithm (He and Hahn, 2021). Default: 5.}
 

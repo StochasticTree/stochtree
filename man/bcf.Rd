@@ -68,7 +68,8 @@ that were not in the training set.}
 applied as \code{y_i | - ~ N(mu(X_i), sigma^2 / w_i)}, so larger weights increase an observation's influence on the fit.
 All weights must be non-negative. Default: \code{NULL} (all observations equally weighted). Applied to both the
 prognostic and treatment effect forests. Compatible with Gaussian (continuous/identity) and probit outcome models;
-not compatible with cloglog link functions.}
+not compatible with cloglog link functions. Internally, positive weights are converted to variance multipliers \code{1 / w_i}
+(and \code{w_i = 0} to \code{Inf}, contributing zero precision) in the C++ \code{var_weights} layer.}
 
 \item{num_gfr}{Number of "warm-start" iterations run using the grow-from-root algorithm (He and Hahn, 2021). Default: 5.}
 

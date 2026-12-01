@@ -91,8 +91,8 @@ NULL
 #' @param observation_weights (Optional) Numeric vector of observation weights of length `nrow(X_train)`. Weights are
 #'   applied as `y_i | - ~ N(mu(X_i), sigma^2 / w_i)`, so larger weights increase an observation's influence on the fit.
 #'   All weights must be non-negative. Default: `NULL` (all observations equally weighted). Compatible with Gaussian
-#'   (continuous/identity) and probit outcome models; not compatible with cloglog link functions. Note: these are
-#'   referred to internally in the C++ layer as "variance weights" (`var_weights`), since they scale the residual variance.
+#'   (continuous/identity) and probit outcome models; not compatible with cloglog link functions. Internally, positive
+#'   weights are converted to variance multipliers `1 / w_i` (and `w_i = 0` to `Inf`, contributing zero precision) in the C++ `var_weights` layer.
 #' @param num_gfr Number of "warm-start" iterations run using the grow-from-root algorithm (He and Hahn, 2021). Default: 5.
 #' @param num_burnin Number of "burn-in" iterations of the MCMC sampler. Default: 0.
 #' @param num_mcmc Number of "retained" iterations of the MCMC sampler. Default: 100.
@@ -548,15 +548,17 @@ bart <- function(
   }
 
   # Observation weight validation
+  variance_weights <- NULL
   if (!is.null(observation_weights)) {
     if (!is.numeric(observation_weights)) {
       stop("observation_weights must be a numeric vector")
     }
+    observation_weights <- as.numeric(observation_weights)
     if (length(observation_weights) != nrow(X_train)) {
       stop("length(observation_weights) must equal nrow(X_train)")
     }
-    if (any(observation_weights < 0)) {
-      stop("observation_weights cannot have any negative values")
+    if (any(is.na(observation_weights)) || any(observation_weights < 0)) {
+      stop("observation_weights cannot have any negative or NA values")
     }
     if (all(observation_weights == 0) && num_gfr > 0) {
       stop(
@@ -565,6 +567,11 @@ bart <- function(
         "Set num_gfr = 0 when using all-zero observation_weights."
       )
     }
+    variance_weights <- ifelse(
+      observation_weights > 0,
+      1.0 / observation_weights,
+      Inf
+    )
   }
 
   # Check covariates are matrix or dataframe
@@ -1051,6 +1058,18 @@ bart <- function(
     }
   }
 
+  if (
+    !is.null(observation_weights) &&
+      all(observation_weights == 0) &&
+      sample_sigma2_global &&
+      (a_global <= 0 || b_global <= 0)
+  ) {
+    stop(
+      "observation_weights are all zero (prior sampling mode), so the default improper sigma^2 prior cannot be sampled. ",
+      "Either set sample_sigma2_global = FALSE or specify proper prior parameters (sigma2_global_shape > 0 and sigma2_global_scale > 0) in general_params."
+    )
+  }
+
   # Handle standardization, prior calibration, and initialization of forest
   # differently for binary and continuous outcomes
   if (link_is_probit) {
@@ -1258,7 +1277,7 @@ bart <- function(
     forest_dataset_train <- createForestDataset(
       X_train,
       leaf_basis_train,
-      observation_weights
+      variance_weights
     )
     if (has_test) {
       forest_dataset_test <- createForestDataset(X_test, leaf_basis_test)
@@ -1267,7 +1286,7 @@ bart <- function(
   } else {
     forest_dataset_train <- createForestDataset(
       X_train,
-      variance_weights = observation_weights
+      variance_weights = variance_weights
     )
     if (has_test) {
       forest_dataset_test <- createForestDataset(X_test)
@@ -1430,7 +1449,8 @@ bart <- function(
     # Random effects data structure and storage container
     rfx_dataset_train <- createRandomEffectsDataset(
       rfx_group_ids_train,
-      rfx_basis_train
+      rfx_basis_train,
+      variance_weights
     )
     rfx_tracker_train <- createRandomEffectsTracker(rfx_group_ids_train)
     rfx_model <- createRandomEffectsModel(
@@ -1604,12 +1624,29 @@ bart <- function(
             outcome_pred <- outcome_pred + rfx_pred
           }
           eta_pred <- outcome_pred + y_bar_train
-          mu0 <- eta_pred[y_train == 0]
-          mu1 <- eta_pred[y_train == 1]
-          u0 <- runif(sum(y_train == 0), 0, pnorm(0 - mu0))
-          u1 <- runif(sum(y_train == 1), pnorm(0 - mu1), 1)
-          resid_train[y_train == 0] <- mu0 + qnorm(u0)
-          resid_train[y_train == 1] <- mu1 + qnorm(u1)
+          if (!is.null(observation_weights)) {
+            w_pos <- observation_weights > 0
+            y0_mask <- (y_train == 0) & w_pos
+            y1_mask <- (y_train == 1) & w_pos
+            mu0 <- eta_pred[y0_mask]
+            mu1 <- eta_pred[y1_mask]
+            sqrt_w0 <- sqrt(observation_weights[y0_mask])
+            sqrt_w1 <- sqrt(observation_weights[y1_mask])
+            u0 <- runif(sum(y0_mask), 0, pnorm(-mu0 * sqrt_w0))
+            u1 <- runif(sum(y1_mask), pnorm(-mu1 * sqrt_w1), 1)
+            resid_train[y0_mask] <- mu0 + qnorm(u0) / sqrt_w0
+            resid_train[y1_mask] <- mu1 + qnorm(u1) / sqrt_w1
+            if (!all(w_pos)) {
+              resid_train[!w_pos] <- eta_pred[!w_pos]
+            }
+          } else {
+            mu0 <- eta_pred[y_train == 0]
+            mu1 <- eta_pred[y_train == 1]
+            u0 <- runif(sum(y_train == 0), 0, pnorm(0 - mu0))
+            u1 <- runif(sum(y_train == 1), pnorm(0 - mu1), 1)
+            resid_train[y_train == 0] <- mu0 + qnorm(u0)
+            resid_train[y_train == 1] <- mu1 + qnorm(u1)
+          }
 
           # Update outcome: center z by y_bar_train before passing to forest
           outcome_train$update_data(resid_train - y_bar_train - outcome_pred)
@@ -2132,12 +2169,29 @@ bart <- function(
               outcome_pred <- outcome_pred + rfx_pred
             }
             eta_pred <- outcome_pred + y_bar_train
-            mu0 <- eta_pred[y_train == 0]
-            mu1 <- eta_pred[y_train == 1]
-            u0 <- runif(sum(y_train == 0), 0, pnorm(0 - mu0))
-            u1 <- runif(sum(y_train == 1), pnorm(0 - mu1), 1)
-            resid_train[y_train == 0] <- mu0 + qnorm(u0)
-            resid_train[y_train == 1] <- mu1 + qnorm(u1)
+            if (!is.null(observation_weights)) {
+              w_pos <- observation_weights > 0
+              y0_mask <- (y_train == 0) & w_pos
+              y1_mask <- (y_train == 1) & w_pos
+              mu0 <- eta_pred[y0_mask]
+              mu1 <- eta_pred[y1_mask]
+              sqrt_w0 <- sqrt(observation_weights[y0_mask])
+              sqrt_w1 <- sqrt(observation_weights[y1_mask])
+              u0 <- runif(sum(y0_mask), 0, pnorm(-mu0 * sqrt_w0))
+              u1 <- runif(sum(y1_mask), pnorm(-mu1 * sqrt_w1), 1)
+              resid_train[y0_mask] <- mu0 + qnorm(u0) / sqrt_w0
+              resid_train[y1_mask] <- mu1 + qnorm(u1) / sqrt_w1
+              if (!all(w_pos)) {
+                resid_train[!w_pos] <- eta_pred[!w_pos]
+              }
+            } else {
+              mu0 <- eta_pred[y_train == 0]
+              mu1 <- eta_pred[y_train == 1]
+              u0 <- runif(sum(y_train == 0), 0, pnorm(0 - mu0))
+              u1 <- runif(sum(y_train == 1), pnorm(0 - mu1), 1)
+              resid_train[y_train == 0] <- mu0 + qnorm(u0)
+              resid_train[y_train == 1] <- mu1 + qnorm(u1)
+            }
 
             # Update outcome: center z by y_bar_train before passing to forest
             outcome_train$update_data(
