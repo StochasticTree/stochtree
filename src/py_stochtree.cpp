@@ -32,42 +32,42 @@ class ForestDatasetCpp {
   ~ForestDatasetCpp() {}
 
   void AddCovariates(py::array_t<double, py::array::forcecast> covariate_matrix, data_size_t num_row, int num_col, bool row_major) {
-    // Extract pointer to contiguous block of memory
-    double* data_ptr = static_cast<double*>(covariate_matrix.mutable_data());
-    
-    // Load covariates
-    dataset_->AddCovariates(data_ptr, num_row, num_col, row_major);
+    if (row_major) {
+      py::array_t<double, py::array::c_style | py::array::forcecast> contiguous(covariate_matrix);
+      dataset_->AddCovariates(const_cast<double*>(contiguous.data()), num_row, num_col, row_major);
+    } else {
+      py::array_t<double, py::array::f_style | py::array::forcecast> contiguous(covariate_matrix);
+      dataset_->AddCovariates(const_cast<double*>(contiguous.data()), num_row, num_col, row_major);
+    }
   }
 
   void AddBasis(py::array_t<double, py::array::forcecast> basis_matrix, data_size_t num_row, int num_col, bool row_major) {
-    // Extract pointer to contiguous block of memory
-    double* data_ptr = static_cast<double*>(basis_matrix.mutable_data());
-
-    // Load covariates
-    dataset_->AddBasis(data_ptr, num_row, num_col, row_major);
+    if (row_major) {
+      py::array_t<double, py::array::c_style | py::array::forcecast> contiguous(basis_matrix);
+      dataset_->AddBasis(const_cast<double*>(contiguous.data()), num_row, num_col, row_major);
+    } else {
+      py::array_t<double, py::array::f_style | py::array::forcecast> contiguous(basis_matrix);
+      dataset_->AddBasis(const_cast<double*>(contiguous.data()), num_row, num_col, row_major);
+    }
   }
 
   void UpdateBasis(py::array_t<double, py::array::forcecast> basis_matrix, data_size_t num_row, int num_col, bool row_major) {
-    // Extract pointer to contiguous block of memory
-    double* data_ptr = static_cast<double*>(basis_matrix.mutable_data());
-    
-    // Load covariates
-    dataset_->UpdateBasis(data_ptr, num_row, num_col, row_major);
+    if (row_major) {
+      py::array_t<double, py::array::c_style | py::array::forcecast> contiguous(basis_matrix);
+      dataset_->UpdateBasis(const_cast<double*>(contiguous.data()), num_row, num_col, row_major);
+    } else {
+      py::array_t<double, py::array::f_style | py::array::forcecast> contiguous(basis_matrix);
+      dataset_->UpdateBasis(const_cast<double*>(contiguous.data()), num_row, num_col, row_major);
+    }
   }
 
-  void AddVarianceWeights(py::array_t<double, py::array::forcecast> weight_vector, data_size_t num_row) {
-    // Extract pointer to contiguous block of memory
-    double* data_ptr = static_cast<double*>(weight_vector.mutable_data());
-
-    // Load covariates
+  void AddVarianceWeights(py::array_t<double, py::array::c_style | py::array::forcecast> weight_vector, data_size_t num_row) {
+    double* data_ptr = const_cast<double*>(weight_vector.data());
     dataset_->AddVarianceWeights(data_ptr, num_row);
   }
 
-  void UpdateVarianceWeights(py::array_t<double, py::array::forcecast> weight_vector, data_size_t num_row, bool exponentiate) {
-    // Extract pointer to contiguous block of memory
-    double* data_ptr = static_cast<double*>(weight_vector.mutable_data());
-    
-    // Load covariates
+  void UpdateVarianceWeights(py::array_t<double, py::array::c_style | py::array::forcecast> weight_vector, data_size_t num_row, bool exponentiate) {
+    double* data_ptr = const_cast<double*>(weight_vector.data());
     dataset_->UpdateVarWeights(data_ptr, num_row, exponentiate);
   }
 
@@ -166,11 +166,8 @@ class ForestDatasetCpp {
 
 class ResidualCpp {
  public:
-  ResidualCpp(py::array_t<double, py::array::forcecast> residual_array, data_size_t num_row) {
-    // Extract pointer to contiguous block of memory
-    double* data_ptr = static_cast<double*>(residual_array.mutable_data());
-    
-    // Initialize pointer to C++ ColumnVector class
+  ResidualCpp(py::array_t<double, py::array::c_style | py::array::forcecast> residual_array, data_size_t num_row) {
+    double* data_ptr = const_cast<double*>(residual_array.data());
     residual_ = std::make_unique<StochTree::ColumnVector>(data_ptr, num_row);
   }
   ~ResidualCpp() {}
@@ -194,24 +191,18 @@ class ResidualCpp {
     return result;
   }
 
-  void ReplaceData(py::array_t<double, py::array::forcecast> new_vector, data_size_t num_row) {
-    // Extract pointer to contiguous block of memory
-    double* data_ptr = static_cast<double*>(new_vector.mutable_data());
-    // Overwrite data in residual_
+  void ReplaceData(py::array_t<double, py::array::c_style | py::array::forcecast> new_vector, data_size_t num_row) {
+    double* data_ptr = const_cast<double*>(new_vector.data());
     residual_->OverwriteData(data_ptr, num_row);
   }
 
-  void AddToData(py::array_t<double, py::array::forcecast> update_vector, data_size_t num_row) {
-    // Extract pointer to contiguous block of memory
-    double* data_ptr = static_cast<double*>(update_vector.mutable_data());
-    // Add to data in residual_
+  void AddToData(py::array_t<double, py::array::c_style | py::array::forcecast> update_vector, data_size_t num_row) {
+    double* data_ptr = const_cast<double*>(update_vector.data());
     residual_->AddToData(data_ptr, num_row);
   }
 
-  void SubtractFromData(py::array_t<double, py::array::forcecast> update_vector, data_size_t num_row) {
-    // Extract pointer to contiguous block of memory
-    double* data_ptr = static_cast<double*>(update_vector.mutable_data());
-    // Subtract from data in residual_
+  void SubtractFromData(py::array_t<double, py::array::c_style | py::array::forcecast> update_vector, data_size_t num_row) {
+    double* data_ptr = const_cast<double*>(update_vector.data());
     residual_->SubtractFromData(data_ptr, num_row);
   }
 
@@ -1415,33 +1406,43 @@ class RandomEffectsDatasetCpp {
   int NumBases() {
     return rfx_dataset_->NumBases();
   }
-  void AddGroupLabels(py::array_t<int> group_labels, data_size_t num_row) {
+  void AddGroupLabels(py::array_t<int, py::array::c_style | py::array::forcecast> group_labels, data_size_t num_row) {
     std::vector<int> group_labels_vec(num_row);
-    auto accessor = group_labels.mutable_unchecked<1>();
+    auto accessor = group_labels.unchecked<1>();
     for (py::ssize_t i = 0; i < num_row; i++) {
       group_labels_vec[i] = accessor(i);
     }
     rfx_dataset_->AddGroupLabels(group_labels_vec);
   }
   void AddBasis(py::array_t<double, py::array::forcecast> basis, data_size_t num_row, int num_col, bool row_major) {
-    double* basis_data_ptr = static_cast<double*>(basis.mutable_data());
-    rfx_dataset_->AddBasis(basis_data_ptr, num_row, num_col, row_major);
+    if (row_major) {
+      py::array_t<double, py::array::c_style | py::array::forcecast> contiguous(basis);
+      rfx_dataset_->AddBasis(const_cast<double*>(contiguous.data()), num_row, num_col, row_major);
+    } else {
+      py::array_t<double, py::array::f_style | py::array::forcecast> contiguous(basis);
+      rfx_dataset_->AddBasis(const_cast<double*>(contiguous.data()), num_row, num_col, row_major);
+    }
   }
-  void AddVarianceWeights(py::array_t<double, py::array::forcecast> weights, data_size_t num_row) {
-    double* weight_data_ptr = static_cast<double*>(weights.mutable_data());
+  void AddVarianceWeights(py::array_t<double, py::array::c_style | py::array::forcecast> weights, data_size_t num_row) {
+    double* weight_data_ptr = const_cast<double*>(weights.data());
     rfx_dataset_->AddVarianceWeights(weight_data_ptr, num_row);
   }
   void UpdateBasis(py::array_t<double, py::array::forcecast> basis, data_size_t num_row, int num_col, bool row_major) {
-    double* basis_data_ptr = static_cast<double*>(basis.mutable_data());
-    rfx_dataset_->UpdateBasis(basis_data_ptr, num_row, num_col, row_major);
+    if (row_major) {
+      py::array_t<double, py::array::c_style | py::array::forcecast> contiguous(basis);
+      rfx_dataset_->UpdateBasis(const_cast<double*>(contiguous.data()), num_row, num_col, row_major);
+    } else {
+      py::array_t<double, py::array::f_style | py::array::forcecast> contiguous(basis);
+      rfx_dataset_->UpdateBasis(const_cast<double*>(contiguous.data()), num_row, num_col, row_major);
+    }
   }
-  void UpdateVarianceWeights(py::array_t<double, py::array::forcecast> weights, data_size_t num_row, bool exponentiate) {
-    double* weight_data_ptr = static_cast<double*>(weights.mutable_data());
+  void UpdateVarianceWeights(py::array_t<double, py::array::c_style | py::array::forcecast> weights, data_size_t num_row, bool exponentiate) {
+    double* weight_data_ptr = const_cast<double*>(weights.data());
     rfx_dataset_->UpdateVarWeights(weight_data_ptr, num_row, exponentiate);
   }
-  void UpdateGroupLabels(py::array_t<int> group_labels, data_size_t num_row) {
+  void UpdateGroupLabels(py::array_t<int, py::array::c_style | py::array::forcecast> group_labels, data_size_t num_row) {
     std::vector<int> group_labels_vec(num_row);
-    auto accessor = group_labels.mutable_unchecked<1>();
+    auto accessor = group_labels.unchecked<1>();
     for (py::ssize_t i = 0; i < num_row; i++) {
       group_labels_vec[i] = accessor(i);
     }
@@ -2146,11 +2147,11 @@ class JsonCpp {
   std::unique_ptr<nlohmann::json> json_;
 };
 
-py::array_t<int> cppComputeForestContainerLeafIndices(ForestContainerCpp& forest_container, py::array_t<double>& covariates, py::array_t<int>& forest_nums) {
+py::array_t<int> cppComputeForestContainerLeafIndices(ForestContainerCpp& forest_container, py::array_t<double, py::array::f_style | py::array::forcecast> covariates, py::array_t<int, py::array::c_style | py::array::forcecast> forest_nums) {
   // Wrap an Eigen Map around the raw data of the covariate matrix
   StochTree::data_size_t num_obs = covariates.shape(0);
   int num_covariates = covariates.shape(1);
-  double* covariate_data_ptr = static_cast<double*>(covariates.mutable_data());
+  double* covariate_data_ptr = const_cast<double*>(covariates.data());
   Eigen::Map<Eigen::Matrix<double, Eigen::Dynamic, Eigen::Dynamic, Eigen::ColMajor>> covariates_eigen(covariate_data_ptr, num_obs, num_covariates);
 
   // Extract other output dimensions
@@ -2329,7 +2330,7 @@ PYBIND11_MODULE(stochtree_cpp, m) {
     .def("GetAuxiliaryDataVector", &ForestDatasetCpp::GetAuxiliaryDataVector);
 
   py::class_<ResidualCpp>(m, "ResidualCpp")
-    .def(py::init<py::array_t<double, py::array::forcecast>,data_size_t>())
+    .def(py::init<py::array_t<double, py::array::c_style | py::array::forcecast>,data_size_t>())
     .def("GetResidualArray", &ResidualCpp::GetResidualArray)
     .def("ReplaceData", &ResidualCpp::ReplaceData)
     .def("AddToData", &ResidualCpp::AddToData)

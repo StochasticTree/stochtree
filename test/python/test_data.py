@@ -1,6 +1,6 @@
 import numpy as np
 
-from stochtree import Dataset, RandomEffectsDataset
+from stochtree import Dataset, RandomEffectsDataset, Residual
 
 
 class TestDataset:
@@ -74,4 +74,57 @@ class TestRFXDataset:
         np.testing.assert_array_equal(rfx_dataset.get_basis(), new_basis)
         np.testing.assert_array_equal(
             rfx_dataset.get_variance_weights(), new_variance_weights
+        )
+
+    def test_noncontiguous_and_readonly_inputs(self):
+        table = np.arange(1.0, 25.0).reshape(6, 4)
+        col_slice = table[:, 1]       # positive non-unit stride
+        rev_slice = col_slice[::-1]   # negative stride
+        ro_view = np.broadcast_to(2.5, 6)  # zero stride + read-only
+        assert not col_slice.flags.c_contiguous
+        assert not rev_slice.flags.c_contiguous
+        assert not ro_view.flags.writeable
+
+        # ForestDataset
+        ds = Dataset()
+        ds.add_covariates(table[:, ::2])
+        ds.add_basis(table[:, 1::2])
+        ds.add_variance_weights(col_slice)
+        np.testing.assert_array_equal(ds.get_covariates(), table[:, ::2])
+        np.testing.assert_array_equal(ds.get_basis(), table[:, 1::2])
+        np.testing.assert_array_equal(ds.get_variance_weights(), col_slice)
+
+        ds.update_variance_weights(rev_slice)
+        np.testing.assert_array_equal(ds.get_variance_weights(), rev_slice)
+        ds.update_variance_weights(ro_view)
+        np.testing.assert_array_equal(ds.get_variance_weights(), ro_view)
+
+        # RandomEffectsDataset
+        grp_table = np.column_stack([np.arange(6, dtype=int), np.array([0, 1, 0, 1, 2, 2])])
+        grp_slice = grp_table[:, 1]
+        assert not grp_slice.flags.c_contiguous
+
+        rfx_ds = RandomEffectsDataset()
+        rfx_ds.add_group_labels(grp_slice)
+        rfx_ds.add_basis(table[:, ::2])
+        rfx_ds.add_variance_weights(col_slice)
+        np.testing.assert_array_equal(rfx_ds.get_group_labels(), grp_slice)
+        np.testing.assert_array_equal(rfx_ds.get_basis(), table[:, ::2])
+        np.testing.assert_array_equal(rfx_ds.get_variance_weights(), col_slice)
+
+        rfx_ds.update_group_labels(grp_slice[::-1])
+        rfx_ds.update_variance_weights(rev_slice)
+        np.testing.assert_array_equal(rfx_ds.get_group_labels(), grp_slice[::-1])
+        np.testing.assert_array_equal(rfx_ds.get_variance_weights(), rev_slice)
+
+        # Residual
+        res = Residual(col_slice)
+        np.testing.assert_array_equal(res.get_residual().ravel(), col_slice)
+        res.update_data(rev_slice)
+        np.testing.assert_array_equal(res.get_residual().ravel(), rev_slice)
+        res.add_vector(col_slice)
+        np.testing.assert_array_equal(res.get_residual().ravel(), rev_slice + col_slice)
+        res.subtract_vector(ro_view)
+        np.testing.assert_array_equal(
+            res.get_residual().ravel(), rev_slice + col_slice - ro_view
         )

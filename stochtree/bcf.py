@@ -637,8 +637,8 @@ class BCFModel:
         if observation_weights is not None:
             if not isinstance(observation_weights, np.ndarray):
                 raise ValueError("observation_weights must be a numpy array")
-            observation_weights_ = np.squeeze(observation_weights).astype(
-                np.float64, copy=False
+            observation_weights_ = np.ascontiguousarray(
+                np.squeeze(observation_weights), dtype=np.float64
             )
             if observation_weights_.ndim != 1:
                 raise ValueError(

@@ -121,7 +121,6 @@ def compute_forest_leaf_indices(
         )
     else:
         covariates_processed = covariates
-    covariates_processed = np.asfortranarray(covariates_processed)
 
     # Handle BCF propensity covariate
     if model_type == "bcf":
@@ -137,6 +136,7 @@ def compute_forest_leaf_indices(
                     keepdims=True,
                 )
             covariates_processed = np.c_[covariates_processed, propensity]
+    covariates_processed = np.asfortranarray(covariates_processed)
 
     # Preprocess forest indices
     num_forests = forest_container.num_samples()
