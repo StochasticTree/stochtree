@@ -10,6 +10,7 @@
 #include <stochtree/partition_tracker.h>
 #include <stochtree/tree.h>
 #include <stochtree/tree_sampler.h>
+#include <stochtree/variance_model.h>
 #include <functional>
 #include <iostream>
 #include <memory>
@@ -224,4 +225,36 @@ TEST(Forest, UpdateResidualEntireForest) {
     ASSERT_DOUBLE_EQ(tracker.GetSamplePrediction(i), 3.0);
   }
 }
+
+TEST(Forest, LeafVarianceConditional) {
+  int num_trees = 3;
+  StochTree::TreeEnsemble ensemble(num_trees, 1, true);
+  ensemble.SetLeafValue(2.0);  // L = 3 leaves, sum of squared leaves S = 3 * 4.0 = 12.0
+
+  StochTree::LeafNodeHomoskedasticVarianceModel model;
+  const double a = 3.0;
+  const double b = 1.5;
+  const double expected_shape = a + 0.5 * num_trees;  // 4.5
+  const double expected_scale = b + 0.5 * 12.0;       // 7.5
+
+  EXPECT_DOUBLE_EQ(model.PosteriorShape(&ensemble, a, b), expected_shape);
+  EXPECT_DOUBLE_EQ(model.PosteriorScale(&ensemble, a, b), expected_scale);
+
+  // Check zero leaf values leave prior parameters unhalved
+  StochTree::TreeEnsemble zero_ensemble(num_trees, 1, true);
+  zero_ensemble.SetLeafValue(0.0);
+  EXPECT_DOUBLE_EQ(model.PosteriorShape(&zero_ensemble, a, b), a + 0.5 * num_trees);
+  EXPECT_DOUBLE_EQ(model.PosteriorScale(&zero_ensemble, a, b), b);
+
+  // Deterministic draw-by-draw equivalence against InverseGammaSampler(a + L/2, b + S/2)
+  StochTree::InverseGammaSampler ig_sampler;
+  std::mt19937 gen_model(20261129);
+  std::mt19937 gen_direct(20261129);
+  for (int i = 0; i < 10; i++) {
+    double tau_model = model.SampleVarianceParameter(&ensemble, a, b, gen_model);
+    double tau_direct = ig_sampler.Sample(expected_shape, expected_scale, gen_direct);
+    EXPECT_DOUBLE_EQ(tau_model, tau_direct);
+  }
+}
+
 

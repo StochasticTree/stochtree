@@ -210,7 +210,7 @@ class BARTModel:
         - **sample_sigma2_leaf** (*bool*): Whether or not to update the ``tau`` leaf scale variance parameter based on ``IG(sigma2_leaf_shape, sigma2_leaf_scale)``. Cannot currently be set to ``True`` if ``leaf_basis_train`` has more than one column. Defaults to ``False``.
         - **sigma2_leaf_init** (*float*): Starting value of leaf node scale parameter. Calibrated internally as ``1/num_trees`` if not set here.
         - **sigma2_leaf_shape** (*float*): Shape parameter in the ``IG(sigma2_leaf_shape, sigma2_leaf_scale)`` leaf node parameter variance model. Defaults to ``3``.
-        - **sigma2_leaf_scale** (*float*): Scale parameter in the ``IG(sigma2_leaf_shape, sigma2_leaf_scale)`` leaf node parameter variance model. Calibrated internally as ``0.5/num_trees`` if not set here.
+        - **sigma2_leaf_scale** (*float*): Scale parameter in the ``IG(sigma2_leaf_shape, sigma2_leaf_scale)`` leaf node parameter variance model. Calibrated internally as ``0.5 * np.var(y_train) / num_trees`` for continuous outcomes (``0.5 / num_trees`` when ``standardize = True``) and ``1 / num_trees`` for binary probit outcomes if not set here.
         - **keep_vars** (*list* or *np.array*): Variable names or column indices to include in the mean forest. Defaults to ``None``.
         - **drop_vars** (*list* or *np.array*): Variable names or column indices to exclude from the mean forest. Defaults to ``None``. Ignored if ``keep_vars`` is also set.
         - **num_features_subsample** (*int*): How many features to subsample when growing each tree for the GFR algorithm. Defaults to the number of features in the training dataset.
@@ -1201,7 +1201,7 @@ class BARTModel:
             self.sigma2_init = sigma2_init
             if self.include_mean_forest:
                 b_leaf = (
-                    np.squeeze(np.var(resid_train)) / num_trees_mean
+                    np.squeeze(np.var(resid_train)) / (2 * num_trees_mean)
                     if b_leaf is None
                     else b_leaf
                 )

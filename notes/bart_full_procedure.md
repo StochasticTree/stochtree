@@ -243,7 +243,7 @@ If an initial value for $\sigma^2$ not provided, set it as `var(resid_train)`.
 
 If an initial value for $\sigma^2(X)$ (variance forest) not provided, set it as `var(resid_train)`.
 
-If an initial value for the scale parameter of the leaf scale model not provided, set it as `var(resid_train) / 2 * num_trees_mean`.
+If an initial value for the scale parameter of the leaf scale model not provided, set it as `var(resid_train) / (2 * num_trees_mean)`.
 
 If an initial value for the leaf scale parameter not provided, set it as `2 * var(resid_train) / num_trees_mean`.
 

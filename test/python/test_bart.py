@@ -3,7 +3,15 @@ import pandas as pd
 import pytest
 from sklearn.model_selection import train_test_split
 
-from stochtree import BARTModel, OutcomeModel
+from stochtree import (
+    BARTModel,
+    Forest,
+    GlobalVarianceModel,
+    LeafVarianceModel,
+    OutcomeModel,
+    Residual,
+    RNG,
+)
 
 
 class TestBART:
@@ -1749,3 +1757,108 @@ class TestBARTFloat32:
         pred32 = bart32.predict(X=self.X_test, rfx_group_ids=group_ids_test, rfx_basis=rfx_basis_test)
         pred64 = bart32.predict(X=self.X_test.astype(np.float64), rfx_group_ids=group_ids_test, rfx_basis=rfx_basis_test.astype(np.float64))
         np.testing.assert_allclose(pred32["y_hat"], pred64["y_hat"], rtol=1e-4, atol=1e-6)
+
+
+class TestLeafVariancePrior:
+    def test_leaf_variance_model_uses_ig_shape_scale(self):
+        # 1. Exact draw-by-draw match with GlobalVarianceModel when L == n and sum(leaf^2) == sum(r^2)
+        a = 3.0
+        b = 1.5
+        forest = Forest(3, 1, True)
+        forest.set_root_leaves(2.0)
+        residual = Residual(np.full(3, 2.0))
+
+        leaf_model = LeafVarianceModel()
+        global_model = GlobalVarianceModel()
+        rng_leaf = RNG(12345)
+        rng_global = RNG(12345)
+        draws_leaf = np.array(
+            [leaf_model.sample_one_iteration(forest, rng_leaf, a, b) for _ in range(10)]
+        )
+        draws_global = np.array(
+            [
+                global_model.sample_one_iteration(residual, rng_global, a, b)
+                for _ in range(10)
+            ]
+        )
+        np.testing.assert_array_equal(draws_leaf, draws_global)
+
+        # 2. Exact invariance when trading (a, b) against (0.5 * L, 0.5 * sum(leaf^2)):
+        #    (L = 2, leaf = 2.0 -> S = 8.0, a = 3.0, b = 3.5) and
+        #    (L = 4, leaf = 1.5 -> S = 9.0, a = 2.0, b = 3.0) both yield IG(4.0, 7.5).
+        f1 = Forest(2, 1, True)
+        f1.set_root_leaves(2.0)
+        f2 = Forest(4, 1, True)
+        f2.set_root_leaves(1.5)
+        rng1 = RNG(54321)
+        rng2 = RNG(54321)
+        d1 = np.array(
+            [leaf_model.sample_one_iteration(f1, rng1, 3.0, 3.5) for _ in range(10)]
+        )
+        d2 = np.array(
+            [leaf_model.sample_one_iteration(f2, rng2, 2.0, 3.0) for _ in range(10)]
+        )
+        np.testing.assert_array_equal(d1, d2)
+
+    def test_bart_continuous_default_sigma2_leaf_scale(self):
+        rng = np.random.default_rng(42)
+        X = rng.uniform(0, 1, (80, 3))
+        y = 3.0 * X[:, 0] + rng.normal(0, 1.5, 80)
+        num_trees = 20
+
+        m_def_std = BARTModel()
+        m_def_std.sample(
+            X_train=X,
+            y_train=y,
+            num_gfr=0,
+            num_burnin=5,
+            num_mcmc=10,
+            general_params={"standardize": True, "random_seed": 7},
+            mean_forest_params={"num_trees": num_trees, "sample_sigma2_leaf": True},
+        )
+        m_exp_std = BARTModel()
+        m_exp_std.sample(
+            X_train=X,
+            y_train=y,
+            num_gfr=0,
+            num_burnin=5,
+            num_mcmc=10,
+            general_params={"standardize": True, "random_seed": 7},
+            mean_forest_params={
+                "num_trees": num_trees,
+                "sample_sigma2_leaf": True,
+                "sigma2_leaf_scale": 0.5 / num_trees,
+            },
+        )
+        np.testing.assert_array_equal(
+            m_def_std.leaf_scale_samples, m_exp_std.leaf_scale_samples
+        )
+
+        m_def_unstd = BARTModel()
+        m_def_unstd.sample(
+            X_train=X,
+            y_train=y,
+            num_gfr=0,
+            num_burnin=5,
+            num_mcmc=10,
+            general_params={"standardize": False, "random_seed": 7},
+            mean_forest_params={"num_trees": num_trees, "sample_sigma2_leaf": True},
+        )
+        m_exp_unstd = BARTModel()
+        m_exp_unstd.sample(
+            X_train=X,
+            y_train=y,
+            num_gfr=0,
+            num_burnin=5,
+            num_mcmc=10,
+            general_params={"standardize": False, "random_seed": 7},
+            mean_forest_params={
+                "num_trees": num_trees,
+                "sample_sigma2_leaf": True,
+                "sigma2_leaf_scale": np.var(y) / (2 * num_trees),
+            },
+        )
+        np.testing.assert_array_equal(
+            m_def_unstd.leaf_scale_samples, m_exp_unstd.leaf_scale_samples
+        )
+
