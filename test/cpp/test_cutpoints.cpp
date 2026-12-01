@@ -82,3 +82,55 @@ TEST(CutpointGrid, NumericFeaturesGrid) {
   ASSERT_EQ(cutpoint_grid_container.BinLength(4, 1), 2);
   ASSERT_NEAR(cutpoint_grid_container.CutpointValue(4, 1), 0.9271676, kDelta);
 }
+
+TEST(CutpointGrid, NumericFeaturesTiesAtBinBoundaries) {
+  using data_size_t = StochTree::data_size_t;
+  std::vector<StochTree::FeatureType> feature_types{StochTree::FeatureType::kNumeric};
+
+  // Case 1: duplicated pairs with odd step_size (n = 12, grid = 4 -> step_size = 3)
+  std::vector<double> cov_pairs{1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6};
+  std::vector<double> resid_pairs(12, 0.0);
+  StochTree::ForestDataset dataset_pairs;
+  dataset_pairs.AddCovariates(cov_pairs.data(), 12, 1, true);
+  StochTree::ColumnVector residual_pairs(resid_pairs.data(), 12);
+  StochTree::FeaturePresortRootContainer presort_pairs(dataset_pairs.GetCovariates(), feature_types);
+  StochTree::SortedNodeSampleTracker tracker_pairs(&presort_pairs, dataset_pairs.GetCovariates(), feature_types);
+
+  StochTree::CutpointGridContainer grid_pairs(dataset_pairs.GetCovariates(), residual_pairs.GetData(), 4);
+  grid_pairs.CalculateStrides(dataset_pairs.GetCovariates(), residual_pairs.GetData(), &tracker_pairs, 0, 0, 12, 0, feature_types);
+
+  ASSERT_EQ(grid_pairs.NumCutpoints(0), 3);
+  EXPECT_EQ(grid_pairs.BinStartIndex(0, 0), 0);
+  EXPECT_EQ(grid_pairs.BinLength(0, 0), 4);
+  EXPECT_DOUBLE_EQ(grid_pairs.CutpointValue(0, 0), 2.0);
+  EXPECT_EQ(grid_pairs.BinStartIndex(1, 0), 4);
+  EXPECT_EQ(grid_pairs.BinLength(1, 0), 4);
+  EXPECT_DOUBLE_EQ(grid_pairs.CutpointValue(1, 0), 4.0);
+  EXPECT_EQ(grid_pairs.BinStartIndex(2, 0), 8);
+  EXPECT_EQ(grid_pairs.BinLength(2, 0), 4);
+  EXPECT_DOUBLE_EQ(grid_pairs.CutpointValue(2, 0), 6.0);
+
+  // Case 2: 10 integer values each repeated 5 times (n = 50, grid = 20 -> step_size = 2)
+  std::vector<double> cov_ints(50);
+  std::vector<double> resid_ints(50, 0.0);
+  for (int k = 0; k < 10; k++) {
+    for (int r = 0; r < 5; r++) {
+      cov_ints[5 * k + r] = static_cast<double>(k);
+    }
+  }
+  StochTree::ForestDataset dataset_ints;
+  dataset_ints.AddCovariates(cov_ints.data(), 50, 1, true);
+  StochTree::ColumnVector residual_ints(resid_ints.data(), 50);
+  StochTree::FeaturePresortRootContainer presort_ints(dataset_ints.GetCovariates(), feature_types);
+  StochTree::SortedNodeSampleTracker tracker_ints(&presort_ints, dataset_ints.GetCovariates(), feature_types);
+
+  StochTree::CutpointGridContainer grid_ints(dataset_ints.GetCovariates(), residual_ints.GetData(), 20);
+  grid_ints.CalculateStrides(dataset_ints.GetCovariates(), residual_ints.GetData(), &tracker_ints, 0, 0, 50, 0, feature_types);
+
+  ASSERT_EQ(grid_ints.NumCutpoints(0), 10);
+  for (int k = 0; k < 10; k++) {
+    EXPECT_EQ(grid_ints.BinStartIndex(k, 0), 5 * k);
+    EXPECT_EQ(grid_ints.BinLength(k, 0), 5);
+    EXPECT_DOUBLE_EQ(grid_ints.CutpointValue(k, 0), static_cast<double>(k));
+  }
+}
