@@ -363,3 +363,44 @@ TEST(RandomEffects, Serialization) {
     ASSERT_EQ(beta_original[i], beta_deserialized[i]);
   }
 }
+
+TEST(RandomEffects, VarianceWeightedPosteriors) {
+  const double inf = std::numeric_limits<double>::infinity();
+  std::vector<int32_t> groups {1, 1, 1};
+  std::vector<double> basis {1.0, 1.0, 1.0};
+  std::vector<double> y {2.0, 10.0, 500.0};
+  // Precision weights w = [4.0, 1.0, 0.0] -> variance multipliers v = [0.25, 1.0, +inf]
+  std::vector<double> var_weights {0.25, 1.0, inf};
+
+  StochTree::RandomEffectsDataset dataset;
+  dataset.AddGroupLabels(groups);
+  dataset.AddBasis(basis.data(), 3, 1, true);
+  dataset.AddVarianceWeights(var_weights.data(), 3);
+  StochTree::ColumnVector residual(y.data(), y.size());
+  StochTree::RandomEffectsTracker tracker(groups);
+
+  StochTree::MultivariateRegressionRandomEffectsModel model(1, 1);
+  Eigen::VectorXd alpha(1);
+  alpha << 1.0;
+  Eigen::MatrixXd xi(1, 1);
+  xi << 1.0;
+  Eigen::MatrixXd prior_cov(1, 1);
+  prior_cov << 2.0;  // prior precision = 0.5
+  model.SetWorkingParameter(alpha);
+  model.SetGroupParameters(xi);
+  model.SetWorkingParameterCovariance(prior_cov);
+  model.SetGroupParameterCovariance(prior_cov);
+
+  // With sigma^2 = 2.0, likelihood precision = (4.0 + 1.0 + 0.0) / 2.0 = 2.5
+  // Posterior precision = 0.5 + 2.5 = 3.0 -> variance = 1/3
+  // Numerator = (4.0 * 2.0 + 1.0 * 10.0 + 0.0) / 2.0 = 9.0 -> mean = 9.0 / 3.0 = 3.0
+  Eigen::MatrixXd group_var = model.GroupParameterVariance(dataset, residual, tracker, 2.0, 0);
+  Eigen::VectorXd group_mean = model.GroupParameterMean(dataset, residual, tracker, 2.0, 0);
+  EXPECT_NEAR(group_var(0, 0), 1.0 / 3.0, 1e-12);
+  EXPECT_NEAR(group_mean(0), 3.0, 1e-12);
+
+  Eigen::MatrixXd work_var = model.WorkingParameterVariance(dataset, residual, tracker, 2.0);
+  Eigen::VectorXd work_mean = model.WorkingParameterMean(dataset, residual, tracker, 2.0);
+  EXPECT_NEAR(work_var(0, 0), 1.0 / 3.0, 1e-12);
+  EXPECT_NEAR(work_mean(0), 3.0, 1e-12);
+}

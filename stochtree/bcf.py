@@ -145,9 +145,9 @@ class BCFModel:
             influence on the fit. All weights must be non-negative. Defaults to ``None`` (all
             observations equally weighted). Applied to both the prognostic and treatment effect
             forests. Compatible with Gaussian (continuous/identity) and probit outcome models;
-            not compatible with cloglog link functions. Note: these are referred to internally in
-            the C++ layer as "variance weights" (``var_weights``), since they scale the residual
-            variance.
+            not compatible with cloglog link functions. Internally, positive weights are converted
+            to variance multipliers ``1 / w_i`` (and ``w_i = 0`` to ``+inf``, contributing zero
+            precision) in the C++ ``var_weights`` layer.
         num_gfr : int, optional
             Number of "warm-start" iterations run using the grow-from-root algorithm (He and Hahn, 2021). Defaults to `5`.
         num_burnin : int, optional
@@ -637,13 +637,25 @@ class BCFModel:
         if observation_weights is not None:
             if not isinstance(observation_weights, np.ndarray):
                 raise ValueError("observation_weights must be a numpy array")
-            observation_weights_ = np.squeeze(observation_weights)
+            observation_weights_ = np.squeeze(observation_weights).astype(
+                np.float64, copy=False
+            )
             if observation_weights_.ndim != 1:
                 raise ValueError(
                     "observation_weights must be a 1-dimensional numpy array"
                 )
-            if np.any(observation_weights_ < 0):
-                raise ValueError("observation_weights cannot have any negative values")
+            if isinstance(X_train, (pd.DataFrame, np.ndarray)) and (
+                observation_weights_.shape[0] != X_train.shape[0]
+            ):
+                raise ValueError(
+                    "observation_weights must have the same length as X_train"
+                )
+            if np.any(np.isnan(observation_weights_)) or np.any(observation_weights_ < 0):
+                raise ValueError("observation_weights cannot have any negative or NaN values")
+            with np.errstate(divide="ignore"):
+                variance_weights_ = np.where(
+                    observation_weights_ > 0, 1.0 / observation_weights_, np.inf
+                )
             if np.all(observation_weights_ == 0) and num_gfr > 0:
                 raise ValueError(
                     "observation_weights are all zero (prior sampling mode) but num_gfr > 0. "
@@ -1647,6 +1659,18 @@ class BCFModel:
                 )
                 sample_sigma2_global = False
 
+        if (
+            observation_weights is not None
+            and np.all(observation_weights_ == 0)
+            and sample_sigma2_global
+            and (a_global <= 0 or b_global <= 0)
+        ):
+            raise ValueError(
+                "observation_weights are all zero (prior sampling mode), so the default improper "
+                "sigma^2 prior cannot be sampled. Either set sample_sigma2_global=False or specify "
+                "proper prior parameters (sigma2_global_shape > 0 and sigma2_global_scale > 0) in general_params."
+            )
+
         # Handle standardization, prior calibration, and initialization of forest
         # differently for binary and continuous outcomes
         if link_is_probit:
@@ -1845,6 +1869,8 @@ class BCFModel:
             rfx_dataset_train = RandomEffectsDataset()
             rfx_dataset_train.add_group_labels(rfx_group_ids_train)
             rfx_dataset_train.add_basis(rfx_basis_train)
+            if observation_weights is not None:
+                rfx_dataset_train.add_variance_weights(variance_weights_)
             rfx_tracker = RandomEffectsTracker(rfx_group_ids_train)
             rfx_model = RandomEffectsModel(num_rfx_components, num_rfx_groups)
             rfx_model.set_working_parameter(alpha_init)
@@ -2008,7 +2034,7 @@ class BCFModel:
         forest_dataset_train.add_covariates(X_train_processed)
         forest_dataset_train.add_basis(tau_basis_train)
         if observation_weights is not None:
-            forest_dataset_train.add_variance_weights(observation_weights_)
+            forest_dataset_train.add_variance_weights(variance_weights_)
         if self.has_test:
             forest_dataset_test = Dataset()
             forest_dataset_test.add_covariates(X_test_processed)
@@ -2171,22 +2197,45 @@ class BCFModel:
                         rfx_pred = rfx_model.predict(rfx_dataset_train, rfx_tracker)
                         outcome_pred = outcome_pred + rfx_pred
                     eta_pred = outcome_pred + self.y_bar
-                    mu0 = eta_pred[y_train[:, 0] == 0]
-                    mu1 = eta_pred[y_train[:, 0] == 1]
-                    n0 = np.sum(y_train[:, 0] == 0)
-                    n1 = np.sum(y_train[:, 0] == 1)
-                    u0 = self.rng.uniform(
-                        low=0.0,
-                        high=norm.cdf(0 - mu0),
-                        size=n0,
-                    )
-                    u1 = self.rng.uniform(
-                        low=norm.cdf(0 - mu1),
-                        high=1.0,
-                        size=n1,
-                    )
-                    resid_train[y_train[:, 0] == 0, 0] = mu0 + norm.ppf(u0)
-                    resid_train[y_train[:, 0] == 1, 0] = mu1 + norm.ppf(u1)
+                    if observation_weights is not None:
+                        w_pos = observation_weights_ > 0
+                        y0_mask = (y_train[:, 0] == 0) & w_pos
+                        y1_mask = (y_train[:, 0] == 1) & w_pos
+                        mu0 = eta_pred[y0_mask]
+                        mu1 = eta_pred[y1_mask]
+                        sqrt_w0 = np.sqrt(observation_weights_[y0_mask])
+                        sqrt_w1 = np.sqrt(observation_weights_[y1_mask])
+                        u0 = self.rng.uniform(
+                            low=0.0,
+                            high=norm.cdf(-mu0 * sqrt_w0),
+                            size=np.sum(y0_mask),
+                        )
+                        u1 = self.rng.uniform(
+                            low=norm.cdf(-mu1 * sqrt_w1),
+                            high=1.0,
+                            size=np.sum(y1_mask),
+                        )
+                        resid_train[y0_mask, 0] = mu0 + norm.ppf(u0) / sqrt_w0
+                        resid_train[y1_mask, 0] = mu1 + norm.ppf(u1) / sqrt_w1
+                        if not np.all(w_pos):
+                            resid_train[~w_pos, 0] = eta_pred[~w_pos]
+                    else:
+                        mu0 = eta_pred[y_train[:, 0] == 0]
+                        mu1 = eta_pred[y_train[:, 0] == 1]
+                        n0 = np.sum(y_train[:, 0] == 0)
+                        n1 = np.sum(y_train[:, 0] == 1)
+                        u0 = self.rng.uniform(
+                            low=0.0,
+                            high=norm.cdf(0 - mu0),
+                            size=n0,
+                        )
+                        u1 = self.rng.uniform(
+                            low=norm.cdf(0 - mu1),
+                            high=1.0,
+                            size=n1,
+                        )
+                        resid_train[y_train[:, 0] == 0, 0] = mu0 + norm.ppf(u0)
+                        resid_train[y_train[:, 0] == 1, 0] = mu1 + norm.ppf(u1)
 
                     # Update outcome: center z by y_bar before passing to forests
                     new_outcome = (np.squeeze(resid_train) - self.y_bar) - outcome_pred
@@ -2215,7 +2264,11 @@ class BCFModel:
                 # Sample variance parameters (if requested)
                 if self.sample_sigma2_global:
                     current_sigma2 = global_var_model.sample_one_iteration(
-                        residual_train, cpp_rng, a_global, b_global
+                        residual_train,
+                        cpp_rng,
+                        a_global,
+                        b_global,
+                        forest_dataset_train,
                     )
                     global_model_config.update_global_error_variance(current_sigma2)
                 if self.sample_sigma2_leaf_mu:
@@ -2256,8 +2309,12 @@ class BCFModel:
                         partial_resid_tau0 = partial_resid_tau0 - np.squeeze(
                             rfx_model.predict(rfx_dataset_train, rfx_tracker)
                         )
-                    Ztr = Z_basis.T @ partial_resid_tau0
-                    ZtZ_current = Z_basis.T @ Z_basis
+                    if observation_weights is not None:
+                        Ztr = Z_basis.T @ (observation_weights_ * partial_resid_tau0)
+                        ZtZ_current = (Z_basis * observation_weights_[:, None]).T @ Z_basis
+                    else:
+                        Ztr = Z_basis.T @ partial_resid_tau0
+                        ZtZ_current = Z_basis.T @ Z_basis
                     Sigma_post = np.linalg.inv(
                         ZtZ_current / current_sigma2 + np.eye(p_tau0) / tau_0_prior_var
                     )
@@ -2310,19 +2367,30 @@ class BCFModel:
                     tau_x_for_coding = (
                         (tau_x + tau_0[0]) if self.sample_tau_0 else tau_x
                     )
+                    w_coding = (
+                        observation_weights_ if observation_weights is not None else 1.0
+                    )
                     s_tt0 = np.sum(
-                        tau_x_for_coding * tau_x_for_coding * (np.squeeze(Z_train) == 0)
+                        w_coding
+                        * tau_x_for_coding
+                        * tau_x_for_coding
+                        * (np.squeeze(Z_train) == 0)
                     )
                     s_tt1 = np.sum(
-                        tau_x_for_coding * tau_x_for_coding * (np.squeeze(Z_train) == 1)
+                        w_coding
+                        * tau_x_for_coding
+                        * tau_x_for_coding
+                        * (np.squeeze(Z_train) == 1)
                     )
                     s_ty0 = np.sum(
-                        tau_x_for_coding
+                        w_coding
+                        * tau_x_for_coding
                         * partial_resid_train
                         * (np.squeeze(Z_train) == 0)
                     )
                     s_ty1 = np.sum(
-                        tau_x_for_coding
+                        w_coding
+                        * tau_x_for_coding
                         * partial_resid_train
                         * (np.squeeze(Z_train) == 1)
                     )
@@ -2386,7 +2454,11 @@ class BCFModel:
                 # Sample variance parameters (if requested)
                 if self.sample_sigma2_global:
                     current_sigma2 = global_var_model.sample_one_iteration(
-                        residual_train, cpp_rng, a_global, b_global
+                        residual_train,
+                        cpp_rng,
+                        a_global,
+                        b_global,
+                        forest_dataset_train,
                     )
                     global_model_config.update_global_error_variance(current_sigma2)
                     if keep_sample:
@@ -2791,22 +2863,45 @@ class BCFModel:
                             outcome_pred = outcome_pred + rfx_pred
                         # Full probit-scale predictor: forests learn z - y_bar, so add y_bar back
                         eta_pred = outcome_pred + self.y_bar
-                        mu0 = eta_pred[y_train[:, 0] == 0]
-                        mu1 = eta_pred[y_train[:, 0] == 1]
-                        n0 = np.sum(y_train[:, 0] == 0)
-                        n1 = np.sum(y_train[:, 0] == 1)
-                        u0 = self.rng.uniform(
-                            low=0.0,
-                            high=norm.cdf(0 - mu0),
-                            size=n0,
-                        )
-                        u1 = self.rng.uniform(
-                            low=norm.cdf(0 - mu1),
-                            high=1.0,
-                            size=n1,
-                        )
-                        resid_train[y_train[:, 0] == 0, 0] = mu0 + norm.ppf(u0)
-                        resid_train[y_train[:, 0] == 1, 0] = mu1 + norm.ppf(u1)
+                        if observation_weights is not None:
+                            w_pos = observation_weights_ > 0
+                            y0_mask = (y_train[:, 0] == 0) & w_pos
+                            y1_mask = (y_train[:, 0] == 1) & w_pos
+                            mu0 = eta_pred[y0_mask]
+                            mu1 = eta_pred[y1_mask]
+                            sqrt_w0 = np.sqrt(observation_weights_[y0_mask])
+                            sqrt_w1 = np.sqrt(observation_weights_[y1_mask])
+                            u0 = self.rng.uniform(
+                                low=0.0,
+                                high=norm.cdf(-mu0 * sqrt_w0),
+                                size=np.sum(y0_mask),
+                            )
+                            u1 = self.rng.uniform(
+                                low=norm.cdf(-mu1 * sqrt_w1),
+                                high=1.0,
+                                size=np.sum(y1_mask),
+                            )
+                            resid_train[y0_mask, 0] = mu0 + norm.ppf(u0) / sqrt_w0
+                            resid_train[y1_mask, 0] = mu1 + norm.ppf(u1) / sqrt_w1
+                            if not np.all(w_pos):
+                                resid_train[~w_pos, 0] = eta_pred[~w_pos]
+                        else:
+                            mu0 = eta_pred[y_train[:, 0] == 0]
+                            mu1 = eta_pred[y_train[:, 0] == 1]
+                            n0 = np.sum(y_train[:, 0] == 0)
+                            n1 = np.sum(y_train[:, 0] == 1)
+                            u0 = self.rng.uniform(
+                                low=0.0,
+                                high=norm.cdf(0 - mu0),
+                                size=n0,
+                            )
+                            u1 = self.rng.uniform(
+                                low=norm.cdf(0 - mu1),
+                                high=1.0,
+                                size=n1,
+                            )
+                            resid_train[y_train[:, 0] == 0, 0] = mu0 + norm.ppf(u0)
+                            resid_train[y_train[:, 0] == 1, 0] = mu1 + norm.ppf(u1)
 
                         # Update outcome: center z by y_bar before passing to forests
                         new_outcome = (
@@ -2837,7 +2932,11 @@ class BCFModel:
                     # Sample variance parameters (if requested)
                     if self.sample_sigma2_global:
                         current_sigma2 = global_var_model.sample_one_iteration(
-                            residual_train, cpp_rng, a_global, b_global
+                            residual_train,
+                            cpp_rng,
+                            a_global,
+                            b_global,
+                            forest_dataset_train,
                         )
                         global_model_config.update_global_error_variance(current_sigma2)
                     if self.sample_sigma2_leaf_mu:
@@ -2880,8 +2979,14 @@ class BCFModel:
                             partial_resid_tau0 = partial_resid_tau0 - np.squeeze(
                                 rfx_model.predict(rfx_dataset_train, rfx_tracker)
                             )
-                        Ztr = Z_basis.T @ partial_resid_tau0
-                        ZtZ_current = Z_basis.T @ Z_basis
+                        if observation_weights is not None:
+                            Ztr = Z_basis.T @ (observation_weights_ * partial_resid_tau0)
+                            ZtZ_current = (
+                                Z_basis * observation_weights_[:, None]
+                            ).T @ Z_basis
+                        else:
+                            Ztr = Z_basis.T @ partial_resid_tau0
+                            ZtZ_current = Z_basis.T @ Z_basis
                         Sigma_post = np.linalg.inv(
                             ZtZ_current / current_sigma2
                             + np.eye(p_tau0) / tau_0_prior_var
@@ -2937,23 +3042,32 @@ class BCFModel:
                         tau_x_for_coding = (
                             (tau_x + tau_0[0]) if self.sample_tau_0 else tau_x
                         )
+                        w_coding = (
+                            observation_weights_
+                            if observation_weights is not None
+                            else 1.0
+                        )
                         s_tt0 = np.sum(
-                            tau_x_for_coding
+                            w_coding
+                            * tau_x_for_coding
                             * tau_x_for_coding
                             * (np.squeeze(Z_train) == 0)
                         )
                         s_tt1 = np.sum(
-                            tau_x_for_coding
+                            w_coding
+                            * tau_x_for_coding
                             * tau_x_for_coding
                             * (np.squeeze(Z_train) == 1)
                         )
                         s_ty0 = np.sum(
-                            tau_x_for_coding
+                            w_coding
+                            * tau_x_for_coding
                             * partial_resid_train
                             * (np.squeeze(Z_train) == 0)
                         )
                         s_ty1 = np.sum(
-                            tau_x_for_coding
+                            w_coding
+                            * tau_x_for_coding
                             * partial_resid_train
                             * (np.squeeze(Z_train) == 1)
                         )
@@ -3021,7 +3135,11 @@ class BCFModel:
                     # Sample variance parameters (if requested)
                     if self.sample_sigma2_global:
                         current_sigma2 = global_var_model.sample_one_iteration(
-                            residual_train, cpp_rng, a_global, b_global
+                            residual_train,
+                            cpp_rng,
+                            a_global,
+                            b_global,
+                            forest_dataset_train,
                         )
                         global_model_config.update_global_error_variance(current_sigma2)
                         if keep_sample:

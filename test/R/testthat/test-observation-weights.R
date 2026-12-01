@@ -70,14 +70,148 @@ test_that("BART: all-zero weights (prior mode) run with num_gfr = 0", {
   d <- make_bart_data()
   num_mcmc <- 10
 
+  # Default improper IG(0, 0) prior on sigma2 must raise an error
+  expect_error(
+    bart(
+      X_train = d$X_train, y_train = d$y_train,
+      observation_weights = rep(0.0, d$n_train),
+      num_gfr = 0, num_burnin = 0, num_mcmc = num_mcmc
+    ),
+    "improper"
+  )
+
+  # Fixed sigma2 produces finite prior draws
   expect_no_error(
     m <- bart(
       X_train = d$X_train, y_train = d$y_train,
       observation_weights = rep(0.0, d$n_train),
-      num_gfr = 0, num_burnin = 0, num_mcmc = num_mcmc
+      num_gfr = 0, num_burnin = 0, num_mcmc = num_mcmc,
+      general_params = list(sample_sigma2_global = FALSE, random_seed = 1L)
     )
   )
   expect_equal(dim(m$y_hat_train), c(d$n_train, num_mcmc))
+  expect_true(all(is.finite(m$y_hat_train)))
+
+  # Proper sigma2 prior samples IG(a, b) without n/2 inflation
+  m_proper <- bart(
+    X_train = d$X_train, y_train = d$y_train,
+    observation_weights = rep(0.0, d$n_train),
+    num_gfr = 0, num_burnin = 0, num_mcmc = 200,
+    general_params = list(
+      standardize = FALSE,
+      sample_sigma2_global = TRUE,
+      sigma2_global_shape = 4.0,
+      sigma2_global_scale = 8.0,
+      random_seed = 2L
+    )
+  )
+  expect_true(all(is.finite(m_proper$y_hat_train)))
+  expect_true(all(is.finite(m_proper$sigma2_global_samples)))
+  expect_lt(abs(mean(1.0 / m_proper$sigma2_global_samples) - 0.5), 0.15)
+})
+
+test_that("BART: precision weight direction, constant scaling, probit, and RFX", {
+  skip_on_cran()
+  set.seed(10)
+  n <- 120
+  X <- matrix(runif(n * 2), ncol = 2)
+  first <- seq_len(n) <= (n %/% 2)
+  y <- ifelse(first, 0.0, 10.0) + rnorm(n, 0, 0.5)
+  w <- ifelse(first, 100.0, 1.0)
+
+  m <- bart(
+    X_train = X, y_train = y,
+    observation_weights = w,
+    num_gfr = 0, num_burnin = 100, num_mcmc = 100,
+    general_params = list(random_seed = 1L),
+    mean_forest_params = list(num_trees = 1, alpha = 1e-9)
+  )
+  prec_mean <- weighted.mean(y, w)
+  expect_lt(abs(mean(m$y_hat_train) - prec_mean), 0.5)
+
+  # Constant weights c = 100 rescale sigma2 by ~100 and preserve fit accuracy
+  f <- 5.0 * X[, 1]
+  y_reg <- f + rnorm(n, 0, 1.0)
+  m1 <- bart(
+    X_train = X, y_train = y_reg,
+    observation_weights = rep(1.0, n),
+    num_gfr = 0, num_burnin = 100, num_mcmc = 100,
+    general_params = list(random_seed = 3L)
+  )
+  m100 <- bart(
+    X_train = X, y_train = y_reg,
+    observation_weights = rep(100.0, n),
+    num_gfr = 0, num_burnin = 100, num_mcmc = 100,
+    general_params = list(random_seed = 3L)
+  )
+  rmse_1 <- sqrt(mean((rowMeans(m1$y_hat_train) - f)^2))
+  rmse_100 <- sqrt(mean((rowMeans(m100$y_hat_train) - f)^2))
+  expect_lt(abs(rmse_100 - rmse_1), 0.2)
+  ratio <- mean(m100$sigma2_global_samples) / mean(m1$sigma2_global_samples)
+  expect_gt(ratio, 50.0)
+  expect_lt(ratio, 200.0)
+
+  # Partial-zero weights completely ignore corrupted outlier rows when priors are fixed
+  y_corrupt <- y_reg
+  w_partial <- rep(1.0, n)
+  y_corrupt[1:10] <- 1e6
+  w_partial[1:10] <- 0.0
+  m_partial <- bart(
+    X_train = X, y_train = y_corrupt,
+    observation_weights = w_partial,
+    num_gfr = 0, num_burnin = 100, num_mcmc = 100,
+    general_params = list(standardize = FALSE, sigma2_init = 1.0, random_seed = 4L),
+    mean_forest_params = list(sigma2_leaf_init = 0.05, sigma2_leaf_scale = 0.05)
+  )
+  rmse_clean <- sqrt(mean((rowMeans(m_partial$y_hat_train[11:n, ]) - f[11:n])^2))
+  expect_lt(rmse_clean, 1.0)
+
+  # Probit latent weights match analytical posterior mode (Phi(eta*) ≈ 0.604 vs 0.396)
+  y_bin <- ifelse(first, 1, 0)
+  m_prob_hi <- bart(
+    X_train = X, y_train = y_bin,
+    observation_weights = ifelse(first, 25.0, 1.0),
+    num_gfr = 0, num_burnin = 100, num_mcmc = 100,
+    general_params = list(
+      outcome_model = OutcomeModel(outcome = "binary", link = "probit"),
+      sample_sigma2_global = FALSE,
+      random_seed = 5L
+    ),
+    mean_forest_params = list(num_trees = 1, alpha = 1e-9, sample_sigma2_leaf = FALSE)
+  )
+  probs_hi <- predict(m_prob_hi, X = X, type = "mean", scale = "probability", terms = "y_hat")
+  expect_lt(abs(mean(probs_hi) - 0.604), 0.04)
+
+  m_prob_lo <- bart(
+    X_train = X, y_train = y_bin,
+    observation_weights = ifelse(first, 1.0, 25.0),
+    num_gfr = 0, num_burnin = 100, num_mcmc = 100,
+    general_params = list(
+      outcome_model = OutcomeModel(outcome = "binary", link = "probit"),
+      sample_sigma2_global = FALSE,
+      random_seed = 5L
+    ),
+    mean_forest_params = list(num_trees = 1, alpha = 1e-9, sample_sigma2_leaf = FALSE)
+  )
+  probs_lo <- predict(m_prob_lo, X = X, type = "mean", scale = "probability", terms = "y_hat")
+  expect_lt(abs(mean(probs_lo) - 0.396), 0.04)
+
+  # Random effects respect observation weights
+  group_ids <- rep(c(1L, 2L), length.out = n)
+  y_rfx <- ifelse(first, 0.0, 10.0) + rnorm(n, 0, 0.2)
+  m_rfx <- bart(
+    X_train = X, y_train = y_rfx,
+    rfx_group_ids_train = group_ids,
+    observation_weights = ifelse(first, 100.0, 1.0),
+    num_gfr = 0, num_burnin = 100, num_mcmc = 100,
+    general_params = list(standardize = FALSE, random_seed = 6L),
+    mean_forest_params = list(num_trees = 1, alpha = 1e-9),
+    random_effects_params = list(model_spec = "intercept_only")
+  )
+  preds_rfx <- predict(
+    m_rfx, X = X, rfx_group_ids = group_ids, type = "mean", terms = "y_hat"
+  )
+  expect_lt(mean(preds_rfx), 1.5)
 })
 
 test_that("BART: non-numeric observation_weights raises error", {
@@ -256,4 +390,39 @@ test_that("BCF: observation_weights with cloglog outcome raises error", {
     ),
     "cloglog"
   )
+})
+
+test_that("BCF: constant weights rescale sigma2 and zero weights sample finite prior", {
+  skip_on_cran()
+  d <- make_bcf_data(n = 150, seed = 9)
+  m1 <- bcf(
+    X_train = d$X_train, Z_train = d$Z_train, y_train = d$y_train,
+    propensity_train = d$pi_train,
+    observation_weights = rep(1.0, d$n_train),
+    num_gfr = 0, num_burnin = 50, num_mcmc = 50,
+    general_params = list(adaptive_coding = TRUE, random_seed = 8L)
+  )
+  m100 <- bcf(
+    X_train = d$X_train, Z_train = d$Z_train, y_train = d$y_train,
+    propensity_train = d$pi_train,
+    observation_weights = rep(100.0, d$n_train),
+    num_gfr = 0, num_burnin = 50, num_mcmc = 50,
+    general_params = list(adaptive_coding = TRUE, random_seed = 8L)
+  )
+  ratio <- mean(m100$sigma2_global_samples) / mean(m1$sigma2_global_samples)
+  expect_gt(ratio, 40.0)
+  expect_lt(ratio, 250.0)
+  expect_gt(cor(rowMeans(m1$y_hat_train), rowMeans(m100$y_hat_train)), 0.9)
+
+  m_zero <- bcf(
+    X_train = d$X_train, Z_train = d$Z_train, y_train = d$y_train,
+    propensity_train = d$pi_train,
+    observation_weights = rep(0.0, d$n_train),
+    num_gfr = 0, num_burnin = 0, num_mcmc = 10,
+    general_params = list(
+      sample_sigma2_global = FALSE, adaptive_coding = TRUE, random_seed = 8L
+    )
+  )
+  expect_true(all(is.finite(m_zero$y_hat_train)))
+  expect_true(all(is.finite(m_zero$tau_hat_train)))
 })

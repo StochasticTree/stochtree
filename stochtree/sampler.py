@@ -334,7 +334,12 @@ class GlobalVarianceModel:
         self.variance_model_cpp = GlobalVarianceModelCpp()
 
     def sample_one_iteration(
-        self, residual: Residual, rng: RNG, a: float, b: float
+        self,
+        residual: Residual,
+        rng: RNG,
+        a: float,
+        b: float,
+        dataset: Dataset = None,
     ) -> float:
         """
         Sample one iteration of a global error variance parameter
@@ -349,6 +354,8 @@ class GlobalVarianceModel:
             Shape parameter for the inverse gamma error variance model
         b : float
             Scale parameter for the inverse gamma error variance model
+        dataset : Dataset, optional
+            `stochtree` dataset object storing optional variance weights. Defaults to ``None``.
 
         Returns
         -------
@@ -358,6 +365,10 @@ class GlobalVarianceModel:
             a `Residual` object (net of predictions of any mean term such as a forest or
             an additive parametric fixed / random effect term).
         """
+        if dataset is not None:
+            return self.variance_model_cpp.SampleOneIterationWeighted(
+                residual.residual_cpp, dataset.dataset_cpp, rng.rng_cpp, a, b
+            )
         return self.variance_model_cpp.SampleOneIteration(
             residual.residual_cpp, rng.rng_cpp, a, b
         )

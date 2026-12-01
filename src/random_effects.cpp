@@ -1,5 +1,6 @@
 /*! Copyright (c) 2024 stochtree authors */
 #include <stochtree/random_effects.h>
+#include <cmath>
 
 namespace StochTree {
 
@@ -153,42 +154,57 @@ Eigen::VectorXd MultivariateRegressionRandomEffectsModel::WorkingParameterMean(R
   Eigen::MatrixXd X = dataset.GetBasis();
   Eigen::VectorXd y = residual.GetData();
   Eigen::MatrixXd xi = group_parameters_;
+  bool has_weights = dataset.HasVarWeights();
   for (int i = 0; i < num_groups; i++) {
     observation_indices = rfx_tracker.NodeIndicesInternalIndex(i);
     X_group = X(observation_indices, Eigen::placeholders::all);
     y_group = y(observation_indices, Eigen::placeholders::all);
     xi_group = xi(Eigen::placeholders::all, i);
-    posterior_denominator += ((xi_group).asDiagonal() * X_group.transpose() * X_group * (xi_group).asDiagonal()) / global_variance;
-    posterior_numerator += (xi_group).asDiagonal() * X_group.transpose() * y_group / global_variance;
+    if (has_weights) {
+      Eigen::VectorXd prec_group(observation_indices.size());
+      for (size_t m = 0; m < observation_indices.size(); m++) {
+        double v = dataset.VarWeightValue(observation_indices[m]);
+        prec_group(m) = std::isinf(v) ? 0.0 : (1.0 / v);
+      }
+      posterior_denominator += ((xi_group).asDiagonal() * X_group.transpose() * prec_group.asDiagonal() * X_group * (xi_group).asDiagonal()) / global_variance;
+      posterior_numerator += (xi_group).asDiagonal() * X_group.transpose() * prec_group.cwiseProduct(y_group) / global_variance;
+    } else {
+      posterior_denominator += ((xi_group).asDiagonal() * X_group.transpose() * X_group * (xi_group).asDiagonal()) / global_variance;
+      posterior_numerator += (xi_group).asDiagonal() * X_group.transpose() * y_group / global_variance;
+    }
   }
   return posterior_denominator.inverse() * posterior_numerator;
 }
 
 Eigen::MatrixXd MultivariateRegressionRandomEffectsModel::WorkingParameterVariance(RandomEffectsDataset& dataset, ColumnVector& residual, RandomEffectsTracker& rfx_tracker, double global_variance){
-  int32_t num_components = num_components_;
   int32_t num_groups = num_groups_;
   std::vector<data_size_t> observation_indices;
   Eigen::MatrixXd X_group;
-  Eigen::VectorXd y_group;
   Eigen::MatrixXd xi_group;
   Eigen::MatrixXd posterior_denominator = working_parameter_covariance_.inverse();
-  Eigen::VectorXd posterior_numerator = Eigen::VectorXd::Zero(num_components);
   Eigen::MatrixXd X = dataset.GetBasis();
-  Eigen::VectorXd y = residual.GetData();
   Eigen::MatrixXd xi = group_parameters_;
+  bool has_weights = dataset.HasVarWeights();
   for (int i = 0; i < num_groups; i++) {
     observation_indices = rfx_tracker.NodeIndicesInternalIndex(i);
     X_group = X(observation_indices, Eigen::placeholders::all);
-    y_group = y(observation_indices, Eigen::placeholders::all);
     xi_group = xi(Eigen::placeholders::all, i);
-    posterior_denominator += ((xi_group).asDiagonal() * X_group.transpose() * X_group * (xi_group).asDiagonal()) / (global_variance);
+    if (has_weights) {
+      Eigen::VectorXd prec_group(observation_indices.size());
+      for (size_t m = 0; m < observation_indices.size(); m++) {
+        double v = dataset.VarWeightValue(observation_indices[m]);
+        prec_group(m) = std::isinf(v) ? 0.0 : (1.0 / v);
+      }
+      posterior_denominator += ((xi_group).asDiagonal() * X_group.transpose() * prec_group.asDiagonal() * X_group * (xi_group).asDiagonal()) / (global_variance);
+    } else {
+      posterior_denominator += ((xi_group).asDiagonal() * X_group.transpose() * X_group * (xi_group).asDiagonal()) / (global_variance);
+    }
   }
   return posterior_denominator.inverse();
 }
 
 Eigen::VectorXd MultivariateRegressionRandomEffectsModel::GroupParameterMean(RandomEffectsDataset& dataset, ColumnVector& residual, RandomEffectsTracker& rfx_tracker, double global_variance, int32_t group_id) {
   int32_t num_components = num_components_;
-  int32_t num_groups = num_groups_;
   Eigen::MatrixXd X = dataset.GetBasis();
   Eigen::VectorXd y = residual.GetData();
   Eigen::VectorXd alpha = working_parameter_;
@@ -197,24 +213,37 @@ Eigen::VectorXd MultivariateRegressionRandomEffectsModel::GroupParameterMean(Ran
   std::vector<data_size_t> observation_indices = rfx_tracker.NodeIndicesInternalIndex(group_id);
   Eigen::MatrixXd X_group = X(observation_indices, Eigen::placeholders::all);
   Eigen::VectorXd y_group = y(observation_indices, Eigen::placeholders::all);
-  posterior_denominator += ((alpha).asDiagonal() * X_group.transpose() * X_group * (alpha).asDiagonal()) / (global_variance);
-  posterior_numerator += (alpha).asDiagonal() * X_group.transpose() * y_group / global_variance;
+  if (dataset.HasVarWeights()) {
+    Eigen::VectorXd prec_group(observation_indices.size());
+    for (size_t m = 0; m < observation_indices.size(); m++) {
+      double v = dataset.VarWeightValue(observation_indices[m]);
+      prec_group(m) = std::isinf(v) ? 0.0 : (1.0 / v);
+    }
+    posterior_denominator += ((alpha).asDiagonal() * X_group.transpose() * prec_group.asDiagonal() * X_group * (alpha).asDiagonal()) / (global_variance);
+    posterior_numerator += (alpha).asDiagonal() * X_group.transpose() * prec_group.cwiseProduct(y_group) / global_variance;
+  } else {
+    posterior_denominator += ((alpha).asDiagonal() * X_group.transpose() * X_group * (alpha).asDiagonal()) / (global_variance);
+    posterior_numerator += (alpha).asDiagonal() * X_group.transpose() * y_group / global_variance;
+  }
   return posterior_denominator.inverse() * posterior_numerator;
 }
 
 Eigen::MatrixXd MultivariateRegressionRandomEffectsModel::GroupParameterVariance(RandomEffectsDataset& dataset, ColumnVector& residual, RandomEffectsTracker& rfx_tracker, double global_variance, int32_t group_id){
-  int32_t num_components = num_components_;
-  int32_t num_groups = num_groups_;
   Eigen::MatrixXd X = dataset.GetBasis();
-  Eigen::VectorXd y = residual.GetData();
   Eigen::VectorXd alpha = working_parameter_;
   Eigen::MatrixXd posterior_denominator = group_parameter_covariance_.inverse();
-//  Eigen::VectorXd posterior_numerator = Eigen::VectorXd::Zero(num_components);
   std::vector<data_size_t> observation_indices = rfx_tracker.NodeIndicesInternalIndex(group_id);
   Eigen::MatrixXd X_group = X(observation_indices, Eigen::placeholders::all);
-//  Eigen::VectorXd y_group = y(observation_indices, Eigen::placeholders::all);
-  posterior_denominator += ((alpha).asDiagonal() * X_group.transpose() * X_group * (alpha).asDiagonal()) / (global_variance);
-//  posterior_numerator += (alpha).asDiagonal() * X_group.transpose() * y_group;
+  if (dataset.HasVarWeights()) {
+    Eigen::VectorXd prec_group(observation_indices.size());
+    for (size_t m = 0; m < observation_indices.size(); m++) {
+      double v = dataset.VarWeightValue(observation_indices[m]);
+      prec_group(m) = std::isinf(v) ? 0.0 : (1.0 / v);
+    }
+    posterior_denominator += ((alpha).asDiagonal() * X_group.transpose() * prec_group.asDiagonal() * X_group * (alpha).asDiagonal()) / (global_variance);
+  } else {
+    posterior_denominator += ((alpha).asDiagonal() * X_group.transpose() * X_group * (alpha).asDiagonal()) / (global_variance);
+  }
   return posterior_denominator.inverse();
 }
 

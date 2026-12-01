@@ -132,9 +132,9 @@ class BARTModel:
             ``y_i | - ~ N(mu(X_i), sigma^2 / w_i)``, so larger weights increase an observation's
             influence on the fit. All weights must be non-negative. Defaults to ``None`` (all
             observations equally weighted). Compatible with Gaussian (continuous/identity) and
-            probit outcome models; not compatible with cloglog link functions. Note: these are
-            referred to internally in the C++ layer as "variance weights" (``var_weights``), since
-            they scale the residual variance.
+            probit outcome models; not compatible with cloglog link functions. Internally, positive
+            weights are converted to variance multipliers ``1 / w_i`` (and ``w_i = 0`` to ``+inf``,
+            contributing zero precision) in the C++ ``var_weights`` layer.
         num_gfr : int, optional
             Number of "warm-start" iterations run using the grow-from-root algorithm (He and Hahn, 2021). Defaults to `5`.
         num_burnin : int, optional
@@ -497,13 +497,23 @@ class BARTModel:
         if observation_weights is not None:
             if not isinstance(observation_weights, np.ndarray):
                 raise ValueError("observation_weights must be a numpy array")
-            observation_weights_ = np.squeeze(observation_weights)
+            observation_weights_ = np.squeeze(observation_weights).astype(
+                np.float64, copy=False
+            )
             if observation_weights_.ndim != 1:
                 raise ValueError(
                     "observation_weights must be a 1-dimensional numpy array"
                 )
-            if np.any(observation_weights_ < 0):
-                raise ValueError("observation_weights cannot have any negative values")
+            if observation_weights_.shape[0] != X_train.shape[0]:
+                raise ValueError(
+                    "observation_weights must have the same length as X_train"
+                )
+            if np.any(np.isnan(observation_weights_)) or np.any(observation_weights_ < 0):
+                raise ValueError("observation_weights cannot have any negative or NaN values")
+            with np.errstate(divide="ignore"):
+                variance_weights_ = np.where(
+                    observation_weights_ > 0, 1.0 / observation_weights_, np.inf
+                )
 
         # Validate that observation_weights are not all-zero when num_gfr > 0
         if observation_weights is not None and num_gfr > 0:
@@ -1078,6 +1088,18 @@ class BARTModel:
                 )
                 sample_sigma2_global = False
 
+        if (
+            observation_weights is not None
+            and np.all(observation_weights_ == 0)
+            and sample_sigma2_global
+            and (a_global <= 0 or b_global <= 0)
+        ):
+            raise ValueError(
+                "observation_weights are all zero (prior sampling mode), so the default improper "
+                "sigma^2 prior cannot be sampled. Either set sample_sigma2_global=False or specify "
+                "proper prior parameters (sigma2_global_shape > 0 and sigma2_global_scale > 0) in general_params."
+            )
+
         # Handle standardization, prior calibration, and initialization of forest
         # differently for binary and continuous outcomes
         if link_is_probit:
@@ -1359,6 +1381,8 @@ class BARTModel:
             rfx_dataset_train = RandomEffectsDataset()
             rfx_dataset_train.add_group_labels(rfx_group_ids_train)
             rfx_dataset_train.add_basis(rfx_basis_train)
+            if observation_weights is not None:
+                rfx_dataset_train.add_variance_weights(variance_weights_)
             rfx_tracker = RandomEffectsTracker(rfx_group_ids_train)
             rfx_model = RandomEffectsModel(num_rfx_components, num_rfx_groups)
             rfx_model.set_working_parameter(alpha_init)
@@ -1409,7 +1433,7 @@ class BARTModel:
         if self.has_basis:
             forest_dataset_train.add_basis(leaf_basis_train)
         if observation_weights is not None:
-            forest_dataset_train.add_variance_weights(observation_weights_)
+            forest_dataset_train.add_variance_weights(variance_weights_)
         if self.has_test:
             forest_dataset_test = Dataset()
             forest_dataset_test.add_covariates(X_test_processed)
@@ -1592,22 +1616,45 @@ class BARTModel:
                             outcome_pred = outcome_pred + rfx_pred
                         # Full probit-scale predictor: forest learns z - y_bar, so add y_bar back
                         eta_pred = outcome_pred + self.y_bar
-                        mu0 = eta_pred[y_train[:, 0] == 0]
-                        mu1 = eta_pred[y_train[:, 0] == 1]
-                        n0 = np.sum(y_train[:, 0] == 0)
-                        n1 = np.sum(y_train[:, 0] == 1)
-                        u0 = self.rng.uniform(
-                            low=0.0,
-                            high=norm.cdf(0 - mu0),
-                            size=n0,
-                        )
-                        u1 = self.rng.uniform(
-                            low=norm.cdf(0 - mu1),
-                            high=1.0,
-                            size=n1,
-                        )
-                        resid_train[y_train[:, 0] == 0, 0] = mu0 + norm.ppf(u0)
-                        resid_train[y_train[:, 0] == 1, 0] = mu1 + norm.ppf(u1)
+                        if observation_weights is not None:
+                            w_pos = observation_weights_ > 0
+                            y0_mask = (y_train[:, 0] == 0) & w_pos
+                            y1_mask = (y_train[:, 0] == 1) & w_pos
+                            mu0 = eta_pred[y0_mask]
+                            mu1 = eta_pred[y1_mask]
+                            sqrt_w0 = np.sqrt(observation_weights_[y0_mask])
+                            sqrt_w1 = np.sqrt(observation_weights_[y1_mask])
+                            u0 = self.rng.uniform(
+                                low=0.0,
+                                high=norm.cdf(-mu0 * sqrt_w0),
+                                size=np.sum(y0_mask),
+                            )
+                            u1 = self.rng.uniform(
+                                low=norm.cdf(-mu1 * sqrt_w1),
+                                high=1.0,
+                                size=np.sum(y1_mask),
+                            )
+                            resid_train[y0_mask, 0] = mu0 + norm.ppf(u0) / sqrt_w0
+                            resid_train[y1_mask, 0] = mu1 + norm.ppf(u1) / sqrt_w1
+                            if not np.all(w_pos):
+                                resid_train[~w_pos, 0] = eta_pred[~w_pos]
+                        else:
+                            mu0 = eta_pred[y_train[:, 0] == 0]
+                            mu1 = eta_pred[y_train[:, 0] == 1]
+                            n0 = np.sum(y_train[:, 0] == 0)
+                            n1 = np.sum(y_train[:, 0] == 1)
+                            u0 = self.rng.uniform(
+                                low=0.0,
+                                high=norm.cdf(0 - mu0),
+                                size=n0,
+                            )
+                            u1 = self.rng.uniform(
+                                low=norm.cdf(0 - mu1),
+                                high=1.0,
+                                size=n1,
+                            )
+                            resid_train[y_train[:, 0] == 0, 0] = mu0 + norm.ppf(u0)
+                            resid_train[y_train[:, 0] == 1, 0] = mu1 + norm.ppf(u1)
 
                         # Update outcome: center z by y_bar before passing to forest
                         new_outcome = (
@@ -1659,7 +1706,7 @@ class BARTModel:
                 # Sample variance parameters (if requested)
                 if self.sample_sigma2_global:
                     current_sigma2 = global_var_model.sample_one_iteration(
-                        residual_train, cpp_rng, a_global, b_global
+                        residual_train, cpp_rng, a_global, b_global, forest_dataset_train
                     )
                     global_model_config.update_global_error_variance(current_sigma2)
                     if keep_sample:
@@ -1978,22 +2025,45 @@ class BARTModel:
                                 outcome_pred = outcome_pred + rfx_pred
                             # Full probit-scale predictor: forest learns z - y_bar, so add y_bar back
                             eta_pred = outcome_pred + self.y_bar
-                            mu0 = eta_pred[y_train[:, 0] == 0]
-                            mu1 = eta_pred[y_train[:, 0] == 1]
-                            n0 = np.sum(y_train[:, 0] == 0)
-                            n1 = np.sum(y_train[:, 0] == 1)
-                            u0 = self.rng.uniform(
-                                low=0.0,
-                                high=norm.cdf(0 - mu0),
-                                size=n0,
-                            )
-                            u1 = self.rng.uniform(
-                                low=norm.cdf(0 - mu1),
-                                high=1.0,
-                                size=n1,
-                            )
-                            resid_train[y_train[:, 0] == 0, 0] = mu0 + norm.ppf(u0)
-                            resid_train[y_train[:, 0] == 1, 0] = mu1 + norm.ppf(u1)
+                            if observation_weights is not None:
+                                w_pos = observation_weights_ > 0
+                                y0_mask = (y_train[:, 0] == 0) & w_pos
+                                y1_mask = (y_train[:, 0] == 1) & w_pos
+                                mu0 = eta_pred[y0_mask]
+                                mu1 = eta_pred[y1_mask]
+                                sqrt_w0 = np.sqrt(observation_weights_[y0_mask])
+                                sqrt_w1 = np.sqrt(observation_weights_[y1_mask])
+                                u0 = self.rng.uniform(
+                                    low=0.0,
+                                    high=norm.cdf(-mu0 * sqrt_w0),
+                                    size=np.sum(y0_mask),
+                                )
+                                u1 = self.rng.uniform(
+                                    low=norm.cdf(-mu1 * sqrt_w1),
+                                    high=1.0,
+                                    size=np.sum(y1_mask),
+                                )
+                                resid_train[y0_mask, 0] = mu0 + norm.ppf(u0) / sqrt_w0
+                                resid_train[y1_mask, 0] = mu1 + norm.ppf(u1) / sqrt_w1
+                                if not np.all(w_pos):
+                                    resid_train[~w_pos, 0] = eta_pred[~w_pos]
+                            else:
+                                mu0 = eta_pred[y_train[:, 0] == 0]
+                                mu1 = eta_pred[y_train[:, 0] == 1]
+                                n0 = np.sum(y_train[:, 0] == 0)
+                                n1 = np.sum(y_train[:, 0] == 1)
+                                u0 = self.rng.uniform(
+                                    low=0.0,
+                                    high=norm.cdf(0 - mu0),
+                                    size=n0,
+                                )
+                                u1 = self.rng.uniform(
+                                    low=norm.cdf(0 - mu1),
+                                    high=1.0,
+                                    size=n1,
+                                )
+                                resid_train[y_train[:, 0] == 0, 0] = mu0 + norm.ppf(u0)
+                                resid_train[y_train[:, 0] == 1, 0] = mu1 + norm.ppf(u1)
 
                             # Update outcome: center z by y_bar before passing to forest
                             new_outcome = (
@@ -2043,7 +2113,11 @@ class BARTModel:
                     # Sample variance parameters (if requested)
                     if self.sample_sigma2_global:
                         current_sigma2 = global_var_model.sample_one_iteration(
-                            residual_train, cpp_rng, a_global, b_global
+                            residual_train,
+                            cpp_rng,
+                            a_global,
+                            b_global,
+                            forest_dataset_train,
                         )
                         global_model_config.update_global_error_variance(current_sigma2)
                         if keep_sample:

@@ -61,17 +61,173 @@ class TestBARTObservationWeights:
         assert m.y_hat_test.shape == (n_test, num_mcmc)
 
     def test_zero_weights_prior_mode(self):
-        """All-zero weights with num_gfr=0 runs (prior sampling mode)."""
+        """All-zero weights with num_gfr=0 samples finite prior draws (requiring fixed or proper sigma2 prior)."""
         X_train, y_train, _, n_train, _ = make_bart_data()
         num_mcmc = 10
 
-        m = BARTModel()
-        m.sample(
+        # Default improper IG(0, 0) prior on sigma2 must raise when all weights are zero
+        with pytest.raises(ValueError, match="improper"):
+            BARTModel().sample(
+                X_train=X_train, y_train=y_train,
+                observation_weights=np.zeros(n_train),
+                num_gfr=0, num_burnin=0, num_mcmc=num_mcmc,
+            )
+
+        # Fixed sigma2 (sample_sigma2_global=False) produces finite prior draws
+        m_fixed = BARTModel()
+        m_fixed.sample(
             X_train=X_train, y_train=y_train,
             observation_weights=np.zeros(n_train),
             num_gfr=0, num_burnin=0, num_mcmc=num_mcmc,
+            general_params={"sample_sigma2_global": False, "random_seed": 1},
         )
-        assert m.y_hat_train.shape == (n_train, num_mcmc)
+        assert m_fixed.y_hat_train.shape == (n_train, num_mcmc)
+        assert np.all(np.isfinite(m_fixed.y_hat_train))
+
+        # Proper sigma2 prior samples sigma2 from IG(a, b) without n/2 inflation
+        m_proper = BARTModel()
+        m_proper.sample(
+            X_train=X_train, y_train=y_train,
+            observation_weights=np.zeros(n_train),
+            num_gfr=0, num_burnin=0, num_mcmc=200,
+            general_params={
+                "standardize": False,
+                "sample_sigma2_global": True,
+                "sigma2_global_shape": 4.0,
+                "sigma2_global_scale": 8.0,
+                "random_seed": 2,
+            },
+        )
+        assert np.all(np.isfinite(m_proper.y_hat_train))
+        assert np.all(np.isfinite(m_proper.global_var_samples))
+        # Under IG(4, 8), E[1/sigma2] = 4/8 = 0.5 (would be (4 + 40)/8 = 5.5 if n/2 were added)
+        assert abs(np.mean(1.0 / m_proper.global_var_samples) - 0.5) < 0.15
+
+    def test_precision_weight_direction_and_constant_scaling(self):
+        """Higher weights increase influence (precision weights) and constant weight c rescales sigma2 by c."""
+        rng = np.random.default_rng(0)
+        n = 120
+        X = rng.uniform(0, 1, (n, 2))
+        first = np.arange(n) < (n // 2)
+        y = np.where(first, 0.0, 10.0) + rng.normal(0, 0.5, n)
+        w = np.where(first, 100.0, 1.0)
+
+        m = BARTModel()
+        m.sample(
+            X_train=X, y_train=y,
+            observation_weights=w,
+            num_gfr=0, num_burnin=100, num_mcmc=100,
+            general_params={"random_seed": 1},
+            mean_forest_params={"num_trees": 1, "alpha": 1e-9},
+        )
+        prec_mean = np.average(y, weights=w)
+        assert abs(m.y_hat_train.mean() - prec_mean) < 0.5
+
+        # Constant weights c = 100 rescale sigma2 by ~100 and preserve fit accuracy
+        f = 5.0 * X[:, 0]
+        y_reg = f + rng.normal(0, 1.0, n)
+        m1 = BARTModel()
+        m1.sample(
+            X_train=X, y_train=y_reg,
+            observation_weights=np.ones(n),
+            num_gfr=0, num_burnin=100, num_mcmc=100,
+            general_params={"random_seed": 3},
+        )
+        m100 = BARTModel()
+        m100.sample(
+            X_train=X, y_train=y_reg,
+            observation_weights=np.full(n, 100.0),
+            num_gfr=0, num_burnin=100, num_mcmc=100,
+            general_params={"random_seed": 3},
+        )
+        rmse_1 = np.sqrt(np.mean((m1.y_hat_train.mean(axis=1) - f) ** 2))
+        rmse_100 = np.sqrt(np.mean((m100.y_hat_train.mean(axis=1) - f) ** 2))
+        assert abs(rmse_100 - rmse_1) < 0.2
+        ratio = m100.global_var_samples.mean() / m1.global_var_samples.mean()
+        assert 50.0 < ratio < 200.0
+
+        # Partial-zero weights completely ignore corrupted outlier rows when priors are fixed
+        y_corrupt = y_reg.copy()
+        w_partial = np.ones(n)
+        y_corrupt[:10] = 1e6
+        w_partial[:10] = 0.0
+        m_partial = BARTModel()
+        m_partial.sample(
+            X_train=X, y_train=y_corrupt,
+            observation_weights=w_partial,
+            num_gfr=0, num_burnin=100, num_mcmc=100,
+            general_params={"standardize": False, "sigma2_init": 1.0, "random_seed": 4},
+            mean_forest_params={"sigma2_leaf_init": 0.05, "sigma2_leaf_scale": 0.05},
+        )
+        rmse_clean = np.sqrt(np.mean((m_partial.y_hat_train[10:].mean(axis=1) - f[10:]) ** 2))
+        assert rmse_clean < 1.0
+
+    def test_probit_and_rfx_observation_weights(self):
+        """Probit latent draws and random effects respect observation_weights."""
+        rng = np.random.default_rng(11)
+        n = 120
+        X = rng.uniform(0, 1, (n, 2))
+        first = np.arange(n) < (n // 2)
+        y_bin = np.where(first, 1.0, 0.0)
+
+        # Under z_i ~ N(eta, 1/w_i), exact posterior mode for w=(25, 1) has Phi(eta*) ≈ 0.604
+        # and for w=(1, 25) has Phi(eta*) ≈ 0.396 (vs 0.500 unweighted).
+        m_prob_hi = BARTModel()
+        m_prob_hi.sample(
+            X_train=X, y_train=y_bin,
+            observation_weights=np.where(first, 25.0, 1.0),
+            num_gfr=0, num_burnin=100, num_mcmc=100,
+            general_params={
+                "outcome_model": OutcomeModel(outcome="binary", link="probit"),
+                "sample_sigma2_global": False,
+                "random_seed": 5,
+            },
+            mean_forest_params={"num_trees": 1, "alpha": 1e-9, "sample_sigma2_leaf": False},
+        )
+        probs_hi = m_prob_hi.predict(X=X, type="mean", scale="probability", terms="y_hat")
+        assert abs(np.mean(probs_hi) - 0.604) < 0.04
+
+        m_prob_lo = BARTModel()
+        m_prob_lo.sample(
+            X_train=X, y_train=y_bin,
+            observation_weights=np.where(first, 1.0, 25.0),
+            num_gfr=0, num_burnin=100, num_mcmc=100,
+            general_params={
+                "outcome_model": OutcomeModel(outcome="binary", link="probit"),
+                "sample_sigma2_global": False,
+                "random_seed": 5,
+            },
+            mean_forest_params={"num_trees": 1, "alpha": 1e-9, "sample_sigma2_leaf": False},
+        )
+        probs_lo = m_prob_lo.predict(X=X, type="mean", scale="probability", terms="y_hat")
+        assert abs(np.mean(probs_lo) - 0.396) < 0.04
+
+        # Probit all-zero weights works cleanly without explicit sample_sigma2_global=False
+        m_prob_zero = BARTModel()
+        with pytest.warns(UserWarning, match="Global error variance"):
+            m_prob_zero.sample(
+                X_train=X, y_train=y_bin,
+                observation_weights=np.zeros(n),
+                num_gfr=0, num_burnin=0, num_mcmc=10,
+                general_params={"outcome_model": OutcomeModel(outcome="binary", link="probit")},
+            )
+        assert np.all(np.isfinite(m_prob_zero.y_hat_train))
+
+        # Random effects respect observation weights
+        group_ids = np.tile([0, 1], n // 2)
+        y_rfx = np.where(first, 0.0, 10.0) + rng.normal(0, 0.2, n)
+        m_rfx = BARTModel()
+        m_rfx.sample(
+            X_train=X, y_train=y_rfx,
+            rfx_group_ids_train=group_ids,
+            observation_weights=np.where(first, 100.0, 1.0),
+            num_gfr=0, num_burnin=100, num_mcmc=100,
+            general_params={"standardize": False, "random_seed": 6},
+            mean_forest_params={"num_trees": 1, "alpha": 1e-9},
+            random_effects_params={"model_spec": "intercept_only"},
+        )
+        preds_rfx = m_rfx.predict(X=X, rfx_group_ids=group_ids, type="mean", terms="y_hat")
+        assert np.mean(preds_rfx) < 1.5
 
     def test_invalid_type_raises(self):
         X_train, y_train, _, n_train, _ = make_bart_data()
@@ -204,3 +360,34 @@ class TestBCFObservationWeights:
                 num_gfr=0, num_burnin=0, num_mcmc=5,
                 general_params={"outcome_model": OutcomeModel(outcome="binary", link="cloglog")},
             )
+
+    def test_constant_weights_and_zero_weights_bcf(self):
+        """BCF constant weights rescale sigma2 without degrading fit, and all-zero weights sample prior."""
+        X_train, Z_train, y_train, pi_train, _, _, _, n_train, _ = make_bcf_data(n=150, seed=9)
+        m1 = BCFModel()
+        m1.sample(
+            X_train=X_train, Z_train=Z_train, y_train=y_train, propensity_train=pi_train,
+            observation_weights=np.ones(n_train),
+            num_gfr=0, num_burnin=50, num_mcmc=50,
+            general_params={"adaptive_coding": True, "random_seed": 8},
+        )
+        m100 = BCFModel()
+        m100.sample(
+            X_train=X_train, Z_train=Z_train, y_train=y_train, propensity_train=pi_train,
+            observation_weights=np.full(n_train, 100.0),
+            num_gfr=0, num_burnin=50, num_mcmc=50,
+            general_params={"adaptive_coding": True, "random_seed": 8},
+        )
+        ratio = m100.global_var_samples.mean() / m1.global_var_samples.mean()
+        assert 40.0 < ratio < 250.0
+        assert np.corrcoef(m1.y_hat_train.mean(axis=1), m100.y_hat_train.mean(axis=1))[0, 1] > 0.9
+
+        m_zero = BCFModel()
+        m_zero.sample(
+            X_train=X_train, Z_train=Z_train, y_train=y_train, propensity_train=pi_train,
+            observation_weights=np.zeros(n_train),
+            num_gfr=0, num_burnin=0, num_mcmc=10,
+            general_params={"sample_sigma2_global": False, "adaptive_coding": True, "random_seed": 8},
+        )
+        assert np.all(np.isfinite(m_zero.y_hat_train))
+        assert np.all(np.isfinite(m_zero.tau_hat_train))
