@@ -5,9 +5,13 @@
 #include <gtest/gtest.h>
 #include <testutils.h>
 #include <stochtree/data.h>
+#include <stochtree/ensemble.h>
 #include <stochtree/log.h>
+#include <stochtree/partition_tracker.h>
 #include <stochtree/tree.h>
+#include <cmath>
 #include <iostream>
+#include <limits>
 #include <memory>
 
 TEST(Tree, UnivariateTreeConstruction) {
@@ -182,4 +186,65 @@ TEST(Tree, SparseLeafRepresentation) {
   tree.PredictLeafIndexInplace(&dataset, leaf_index_preds, 0, 0);
   std::vector<int32_t> leaf_index_expected{1,1,0,1,1,1,1,1,0,0};
   ASSERT_EQ(leaf_index_expected, leaf_index_preds);
+}
+
+TEST(Tree, MissingValuesRouteRightConsistently) {
+  const double nan = std::numeric_limits<double>::quiet_NaN();
+
+  // 1. Numeric split: x <= 0.5 -> left (-1.5), else -> right (2.5)
+  StochTree::Tree num_tree;
+  num_tree.Init(1);
+  StochTree::TreeSplit num_split(0.5);
+  num_tree.ExpandNode(0, 0, num_split, -1.5, 2.5);
+  EXPECT_FALSE(num_split.SplitTrue(nan));
+  EXPECT_EQ(num_tree.DefaultChild(0), num_tree.RightChild(0));
+
+  Eigen::MatrixXd X_num(3, 1);
+  X_num << 0.2, 0.8, nan;
+  EXPECT_EQ(StochTree::EvaluateTree(num_tree, X_num, 0), num_tree.LeftChild(0));
+  EXPECT_EQ(StochTree::EvaluateTree(num_tree, X_num, 1), num_tree.RightChild(0));
+  EXPECT_EQ(StochTree::EvaluateTree(num_tree, X_num, 2), num_tree.RightChild(0));
+
+  Eigen::Map<Eigen::Matrix<double, Eigen::Dynamic, Eigen::Dynamic, Eigen::ColMajor>> X_num_map(X_num.data(), 3, 1);
+  EXPECT_EQ(StochTree::EvaluateTree(num_tree, X_num_map, 2), num_tree.RightChild(0));
+
+  // 2. Categorical split including category 0 in left set: {0, 2} -> left (-3.0), else -> right (4.0)
+  // Guards against UB float-to-uint32 conversion of NaN (which yields 0 on ARM64).
+  std::vector<std::uint32_t> left_cats{0, 2};
+  StochTree::TreeSplit cat_split(left_cats);
+  EXPECT_FALSE(cat_split.SplitTrue(nan));
+
+  StochTree::Tree cat_tree;
+  cat_tree.Init(1);
+  cat_tree.ExpandNode(0, 0, cat_split, -3.0, 4.0);
+  Eigen::MatrixXd X_cat(3, 1);
+  X_cat << 0.0, 1.0, nan;
+  EXPECT_EQ(StochTree::EvaluateTree(cat_tree, X_cat, 0), cat_tree.LeftChild(0));
+  EXPECT_EQ(StochTree::EvaluateTree(cat_tree, X_cat, 1), cat_tree.RightChild(0));
+  EXPECT_EQ(StochTree::EvaluateTree(cat_tree, X_cat, 2), cat_tree.RightChild(0));
+
+  // 3. ForestTracker::ReconstituteFromForest agrees between EvaluateTree and SplitTrue on NaN rows
+  StochTree::ForestDataset dataset;
+  std::vector<double> cov_vec{0.2, 0.8, nan};
+  dataset.AddCovariates(cov_vec.data(), 3, 1, true);
+  std::vector<double> resid_vec{10.0, 10.0, 10.0};
+  StochTree::ColumnVector residual(resid_vec.data(), 3);
+  std::vector<StochTree::FeatureType> feat_types{StochTree::FeatureType::kNumeric};
+
+  StochTree::TreeEnsemble ensemble(1, 1, true);
+  ensemble.GetTree(0)->ExpandNode(0, 0, num_split, -1.5, 2.5);
+
+  StochTree::ForestTracker tracker(dataset.GetCovariates(), feat_types, 1, 3);
+  tracker.ReconstituteFromForest(ensemble, dataset, residual, true);
+
+  EXPECT_EQ(tracker.GetNodeId(0, 0), num_tree.LeftChild(0));
+  EXPECT_EQ(tracker.GetNodeId(1, 0), num_tree.RightChild(0));
+  EXPECT_EQ(tracker.GetNodeId(2, 0), num_tree.RightChild(0));
+  EXPECT_DOUBLE_EQ(tracker.GetSamplePrediction(2), 2.5);
+  EXPECT_DOUBLE_EQ(residual.GetElement(2), 7.5);
+  std::vector<StochTree::data_size_t> right_indices(
+      tracker.UnsortedNodeBeginIterator(0, num_tree.RightChild(0)),
+      tracker.UnsortedNodeEndIterator(0, num_tree.RightChild(0)));
+  std::vector<StochTree::data_size_t> expected_right{1, 2};
+  EXPECT_EQ(right_indices, expected_right);
 }

@@ -1860,3 +1860,61 @@ test_that("Posterior predictive rescales fixed sigma2_global_init by outcome_sca
     expect_equal(ppd_bcf_1 - bcf_fit$y_hat_train, noise_sd * z_bcf, tolerance = 1e-10)
   }
 })
+
+test_that("Missing (NaN and NA) covariates route right consistently in sampling and prediction", {
+  set.seed(1)
+  n <- 120
+  x1 <- runif(n)
+  x2 <- runif(n)
+  missing <- runif(n) < 0.3
+  y <- 2 * x1 + 5 * missing + rnorm(n, sd = 0.1)
+
+  X_nan <- cbind(ifelse(missing, NaN, x1), x2)
+  X_na <- cbind(ifelse(missing, NA_real_, x1), x2)
+  X_sentinel <- cbind(ifelse(missing, 1e6, x1), x2)
+
+  configs <- list(
+    list(num_gfr = 5, num_burnin = 0, num_mcmc = 0, keep_gfr = TRUE),
+    list(num_gfr = 5, num_burnin = 0, num_mcmc = 10, keep_gfr = FALSE),
+    list(num_gfr = 0, num_burnin = 10, num_mcmc = 10, keep_gfr = FALSE)
+  )
+  for (cfg in configs) {
+    m <- bart(
+      X_train = X_nan,
+      y_train = y,
+      num_gfr = cfg$num_gfr,
+      num_burnin = cfg$num_burnin,
+      num_mcmc = cfg$num_mcmc,
+      general_params = list(random_seed = 1, keep_gfr = cfg$keep_gfr)
+    )
+    pred_nan <- predict(m, X = X_nan, type = "posterior", terms = "y_hat")
+    pred_na <- predict(m, X = X_na, type = "posterior", terms = "y_hat")
+    pred_sentinel <- predict(m, X = X_sentinel, type = "posterior", terms = "y_hat")
+    expect_equal(pred_nan, m$y_hat_train, tolerance = 1e-12)
+    expect_identical(pred_nan, pred_na)
+    expect_identical(pred_nan, pred_sentinel)
+    expect_identical(
+      computeForestLeafIndices(m, X_nan, forest_type = "mean"),
+      computeForestLeafIndices(m, X_sentinel, forest_type = "mean")
+    )
+  }
+
+  Z <- rbinom(n, 1, 0.5)
+  pi <- rep(0.5, n)
+  m_bcf <- bcf(
+    X_train = X_nan,
+    Z_train = Z,
+    y_train = y,
+    propensity_train = pi,
+    num_gfr = 5,
+    num_burnin = 0,
+    num_mcmc = 10,
+    general_params = list(random_seed = 1)
+  )
+  bcf_pred <- predict(m_bcf, X = X_nan, Z = Z, propensity = pi, type = "posterior", terms = "all")
+  bcf_sentinel <- predict(m_bcf, X = X_sentinel, Z = Z, propensity = pi, type = "posterior", terms = "all")
+  expect_equal(bcf_pred$y_hat, m_bcf$y_hat_train, tolerance = 1e-12)
+  expect_equal(bcf_pred$tau_hat, m_bcf$tau_hat_train, tolerance = 1e-12)
+  expect_identical(bcf_pred$y_hat, bcf_sentinel$y_hat)
+  expect_identical(bcf_pred$tau_hat, bcf_sentinel$tau_hat)
+})

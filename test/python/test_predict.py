@@ -1714,3 +1714,61 @@ class TestPredict:
                 rtol=1e-12,
                 atol=1e-10,
             )
+
+    def test_nan_covariates_route_right_consistently(self):
+        rng = np.random.default_rng(0)
+        n = 120
+        x0 = rng.uniform(size=n)
+        x1 = rng.uniform(size=n)
+        missing = rng.uniform(size=n) < 0.3
+        y = 2.0 * x0 + 5.0 * missing + rng.normal(scale=0.1, size=n)
+        X = np.column_stack([np.where(missing, np.nan, x0), x1])
+        # Any finite value strictly above all finite training thresholds routes right everywhere
+        X_right_sentinel = np.where(np.isnan(X), 1e6, X)
+
+        for num_gfr, num_burnin, num_mcmc, keep_gfr in [
+            (5, 0, 0, True),
+            (5, 0, 10, False),
+            (0, 10, 10, False),
+        ]:
+            m = BARTModel()
+            m.sample(
+                X_train=X,
+                y_train=y,
+                num_gfr=num_gfr,
+                num_burnin=num_burnin,
+                num_mcmc=num_mcmc,
+                general_params={"random_seed": 1, "keep_gfr": keep_gfr},
+            )
+            pred_train = m.predict(X=X, type="posterior", terms="y_hat")
+            pred_sentinel = m.predict(
+                X=X_right_sentinel, type="posterior", terms="y_hat"
+            )
+            np.testing.assert_allclose(pred_train, m.y_hat_train, rtol=1e-12, atol=1e-12)
+            np.testing.assert_array_equal(pred_train, pred_sentinel)
+
+        Z = rng.binomial(1, 0.5, size=n).astype(float)
+        pi = np.full(n, 0.5)
+        m_bcf = BCFModel()
+        m_bcf.sample(
+            X_train=X,
+            Z_train=Z,
+            y_train=y,
+            propensity_train=pi,
+            num_gfr=5,
+            num_burnin=0,
+            num_mcmc=10,
+            general_params={"random_seed": 1},
+        )
+        bcf_preds = m_bcf.predict(X=X, Z=Z, propensity=pi, type="posterior", terms="all")
+        bcf_sentinel = m_bcf.predict(
+            X=X_right_sentinel, Z=Z, propensity=pi, type="posterior", terms="all"
+        )
+        np.testing.assert_allclose(
+            bcf_preds["y_hat"], m_bcf.y_hat_train, rtol=1e-12, atol=1e-12
+        )
+        np.testing.assert_allclose(
+            bcf_preds["tau_hat"], m_bcf.tau_hat_train, rtol=1e-12, atol=1e-12
+        )
+        np.testing.assert_array_equal(bcf_preds["y_hat"], bcf_sentinel["y_hat"])
+        np.testing.assert_array_equal(bcf_preds["tau_hat"], bcf_sentinel["tau_hat"])
