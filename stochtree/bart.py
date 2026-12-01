@@ -2912,7 +2912,7 @@ class BARTModel:
                         self.global_var_samples, (num_observations, 1)
                     )
                 else:
-                    ppd_variance = self.sigma2_init
+                    ppd_variance = self.sigma2_init * self.y_std * self.y_std
 
             # Sample from the posterior predictive distribution
             if num_draws_per_sample is None:

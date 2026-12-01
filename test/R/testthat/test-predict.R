@@ -1791,3 +1791,72 @@ test_that("BCF binary probit: sample posterior predictive", {
   expect_equal(dim(ppd1), c(n_test, num_mcmc))
   expect_true(all(ppd1 %in% c(0, 1)))
 })
+
+test_that("Posterior predictive rescales fixed sigma2_global_init by outcome_scale^2 (#451)", {
+  set.seed(2026)
+  n <- 30
+  X <- matrix(runif(n * 2), ncol = 2)
+  Z <- rbinom(n, 1, 0.5)
+  pi_x <- rep(0.5, n)
+  noise_sd <- 50.0
+  y <- 100.0 * (2.0 * X[, 1] + Z) + rnorm(n, 0, noise_sd)
+  num_mcmc <- 6
+
+  for (std_flag in c(TRUE, FALSE)) {
+    y_scale <- if (std_flag) sd(y) else 1.0
+    sigma2_init <- (noise_sd / y_scale)^2
+
+    bart_fit <- bart(
+      X_train = cbind(X, Z),
+      y_train = y,
+      num_gfr = 0,
+      num_burnin = 0,
+      num_mcmc = num_mcmc,
+      general_params = list(
+        standardize = std_flag,
+        sample_sigma2_global = FALSE,
+        sigma2_global_init = sigma2_init,
+        random_seed = 11L
+      )
+    )
+    set.seed(77)
+    z1 <- array(rnorm(n * num_mcmc), dim = c(n, num_mcmc))
+    set.seed(77)
+    ppd_bart_1 <- sampleBARTPosteriorPredictive(
+      bart_fit, X = cbind(X, Z), num_draws_per_sample = 1
+    )
+    expect_equal(ppd_bart_1 - bart_fit$y_hat_train, noise_sd * z1, tolerance = 1e-10)
+
+    set.seed(78)
+    z2 <- array(rnorm(n * num_mcmc * 2), dim = c(n, num_mcmc, 2))
+    set.seed(78)
+    ppd_bart_2 <- sampleBARTPosteriorPredictive(
+      bart_fit, X = cbind(X, Z), num_draws_per_sample = 2
+    )
+    y_hat_bart_3d <- array(rep(bart_fit$y_hat_train, 2), dim = c(n, num_mcmc, 2))
+    expect_equal(ppd_bart_2 - y_hat_bart_3d, noise_sd * z2, tolerance = 1e-10)
+
+    bcf_fit <- bcf(
+      X_train = X,
+      Z_train = Z,
+      y_train = y,
+      propensity_train = pi_x,
+      num_gfr = 0,
+      num_burnin = 0,
+      num_mcmc = num_mcmc,
+      general_params = list(
+        standardize = std_flag,
+        sample_sigma2_global = FALSE,
+        sigma2_global_init = sigma2_init,
+        random_seed = 12L
+      )
+    )
+    set.seed(79)
+    z_bcf <- array(rnorm(n * num_mcmc), dim = c(n, num_mcmc))
+    set.seed(79)
+    ppd_bcf_1 <- sampleBCFPosteriorPredictive(
+      bcf_fit, X = X, Z = Z, propensity = pi_x, num_draws_per_sample = 1
+    )
+    expect_equal(ppd_bcf_1 - bcf_fit$y_hat_train, noise_sd * z_bcf, tolerance = 1e-10)
+  }
+})

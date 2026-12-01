@@ -664,7 +664,8 @@ sampleBCFPosteriorPredictive <- function(
         nrow = num_observations
       )
     } else {
-      ppd_variance <- model_object$model_params$initial_sigma2
+      ppd_variance <- model_object$model_params$initial_sigma2 *
+        (model_object$model_params$outcome_scale^2)
     }
   }
 
@@ -840,7 +841,8 @@ sampleBARTPosteriorPredictive <- function(
           nrow = num_observations
         )
       } else {
-        ppd_variance <- model_object$model_params$sigma2_init
+        ppd_variance <- model_object$model_params$sigma2_init *
+          (model_object$model_params$outcome_scale^2)
       }
     }
 

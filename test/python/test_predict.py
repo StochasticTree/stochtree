@@ -1632,3 +1632,85 @@ class TestPredict:
             np.testing.assert_allclose(
                 ppd_default.mean(axis=(1, 2)), probs, atol=0.08
             )
+
+    def test_posterior_predictive_fixed_sigma2_outcome_scale(self):
+        rng = np.random.default_rng(2026)
+        n = 30
+        X = rng.uniform(size=(n, 2))
+        Z = rng.binomial(1, 0.5, size=n).astype(float)
+        pi_x = np.full(n, 0.5)
+        noise_sd = 50.0
+        y = 100.0 * (2.0 * X[:, 0] + Z) + noise_sd * rng.standard_normal(n)
+        num_mcmc = 6
+
+        for std_flag in (True, False):
+            y_scale = np.std(y) if std_flag else 1.0
+            sigma2_init = (noise_sd / y_scale) ** 2
+
+            bart_fit = BARTModel()
+            bart_fit.sample(
+                X_train=np.column_stack([X, Z]),
+                y_train=y,
+                num_gfr=0,
+                num_burnin=0,
+                num_mcmc=num_mcmc,
+                general_params={
+                    "standardize": std_flag,
+                    "sample_sigma2_global": False,
+                    "sigma2_init": sigma2_init,
+                    "random_seed": 11,
+                },
+            )
+            np.random.seed(77)
+            z1 = np.random.normal(0.0, 1.0, size=(n, num_mcmc))
+            np.random.seed(77)
+            ppd_bart_1 = bart_fit.sample_posterior_predictive(
+                X=np.column_stack([X, Z]), num_draws_per_sample=1
+            )
+            np.testing.assert_allclose(
+                ppd_bart_1 - bart_fit.y_hat_train, noise_sd * z1, rtol=1e-12, atol=1e-10
+            )
+
+            np.random.seed(78)
+            z2 = np.transpose(
+                np.random.normal(0.0, 1.0, size=(2, n, num_mcmc)), (1, 2, 0)
+            )
+            np.random.seed(78)
+            ppd_bart_2 = bart_fit.sample_posterior_predictive(
+                X=np.column_stack([X, Z]), num_draws_per_sample=2
+            )
+            np.testing.assert_allclose(
+                ppd_bart_2 - bart_fit.y_hat_train[:, :, None],
+                noise_sd * z2,
+                rtol=1e-12,
+                atol=1e-10,
+            )
+
+            bcf_fit = BCFModel()
+            bcf_fit.sample(
+                X_train=X,
+                Z_train=Z,
+                y_train=y,
+                propensity_train=pi_x,
+                num_gfr=0,
+                num_burnin=0,
+                num_mcmc=num_mcmc,
+                general_params={
+                    "standardize": std_flag,
+                    "sample_sigma2_global": False,
+                    "sigma2_global_init": sigma2_init,
+                    "random_seed": 12,
+                },
+            )
+            np.random.seed(79)
+            z_bcf = np.random.normal(0.0, 1.0, size=(n, num_mcmc))
+            np.random.seed(79)
+            ppd_bcf_1 = bcf_fit.sample_posterior_predictive(
+                X=X, Z=Z, propensity=pi_x, num_draws_per_sample=1
+            )
+            np.testing.assert_allclose(
+                ppd_bcf_1 - bcf_fit.y_hat_train,
+                noise_sd * z_bcf,
+                rtol=1e-12,
+                atol=1e-10,
+            )
