@@ -12,6 +12,7 @@
 #include <stochtree/ig_sampler.h>
 #include <stochtree/meta.h>
 
+#include <cmath>
 #include <random>
 
 namespace StochTree {
@@ -35,13 +36,21 @@ class GlobalHomoskedasticVarianceModel {
   }
   double PosteriorShape(Eigen::VectorXd& residuals, Eigen::VectorXd& weights, double a, double b) {
     data_size_t n = residuals.rows();
-    return a + (0.5 * n);
+    data_size_t n_pos = 0;
+    for (data_size_t i = 0; i < n; i++) {
+      if (!std::isinf(weights(i))) {
+        n_pos += 1;
+      }
+    }
+    return a + (0.5 * n_pos);
   }
   double PosteriorScale(Eigen::VectorXd& residuals, Eigen::VectorXd& weights, double a, double b) {
     data_size_t n = residuals.rows();
     double sum_sq_resid = 0.;
     for (data_size_t i = 0; i < n; i++) {
-      sum_sq_resid += (residuals(i) * residuals(i)) / weights(i);
+      if (!std::isinf(weights(i))) {
+        sum_sq_resid += (residuals(i) * residuals(i)) / weights(i);
+      }
     }
     return b + (0.5 * sum_sq_resid);
   }
