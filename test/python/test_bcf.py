@@ -1410,3 +1410,69 @@ class TestBCFBooleanTreatment:
             general_params={"random_seed": 11, "propensity_covariate": "none"},
         )
         np.testing.assert_array_equal(m_mv_bool.tau_hat_train, m_mv_float.tau_hat_train)
+
+    def test_bcf_keep_and_drop_vars(self):
+        rng = np.random.default_rng(0)
+        n = 160
+        X = rng.uniform(size=(n, 4))
+        df = pd.DataFrame(X, columns=["x0", "x1", "x2", "x3"])
+        Z = rng.binomial(1, 0.5, size=n).astype(float)
+        pi = np.full(n, 0.5)
+        f = X.sum(axis=1)
+        y = f + 2.0 * Z * f + (0.1 + X[:, 3]) * rng.standard_normal(n)
+
+        # 1. drop_vars as list vs np.ndarray of indices match bit-for-bit across mu and tau
+        m_list = BCFModel()
+        m_list.sample(
+            X_train=X, Z_train=Z, y_train=y, propensity_train=pi,
+            num_gfr=3, num_burnin=0, num_mcmc=15,
+            general_params={"random_seed": 1, "propensity_covariate": "none"},
+            prognostic_forest_params={"drop_vars": [0]},
+            treatment_effect_forest_params={"drop_vars": [1]},
+        )
+        m_arr = BCFModel()
+        m_arr.sample(
+            X_train=X, Z_train=Z, y_train=y, propensity_train=pi,
+            num_gfr=3, num_burnin=0, num_mcmc=15,
+            general_params={"random_seed": 1, "propensity_covariate": "none"},
+            prognostic_forest_params={"drop_vars": np.array([0])},
+            treatment_effect_forest_params={"drop_vars": np.array([1])},
+        )
+        mu_counts = m_arr.forest_container_mu.get_overall_split_counts(4)
+        tau_counts = m_arr.forest_container_tau.get_overall_split_counts(4)
+        np.testing.assert_array_equal(
+            m_list.forest_container_mu.get_overall_split_counts(4), mu_counts
+        )
+        np.testing.assert_array_equal(
+            m_list.forest_container_tau.get_overall_split_counts(4), tau_counts
+        )
+        assert mu_counts[0] == 0 and np.all(mu_counts[1:] > 0)
+        assert tau_counts[1] == 0 and tau_counts[0] > 0
+
+        # 2. keep_vars / drop_vars as list[str] and np.ndarray[str] on DataFrame across mu, tau, variance
+        w_caller = np.full(4, 0.25)
+        w_expected = w_caller.copy()
+        for keep_spec, drop_spec in (
+            (["x2", "x3"], ["x0", "x1"]),
+            (np.array(["x2", "x3"]), np.array(["x0", "x1"])),
+        ):
+            m_df = BCFModel()
+            m_df.sample(
+                X_train=df, Z_train=Z, y_train=y, propensity_train=pi,
+                num_gfr=3, num_burnin=0, num_mcmc=15,
+                general_params={
+                    "random_seed": 2,
+                    "propensity_covariate": "none",
+                    "variable_weights": w_caller,
+                },
+                prognostic_forest_params={"keep_vars": keep_spec},
+                treatment_effect_forest_params={"drop_vars": drop_spec},
+                variance_forest_params={"num_trees": 10, "keep_vars": drop_spec},
+            )
+            np.testing.assert_array_equal(w_caller, w_expected)
+            c_mu = m_df.forest_container_mu.get_overall_split_counts(4)
+            c_tau = m_df.forest_container_tau.get_overall_split_counts(4)
+            c_var = m_df.forest_container_variance.get_overall_split_counts(4)
+            assert c_mu[0] == 0 and c_mu[1] == 0 and (c_mu[2] + c_mu[3] > 0)
+            assert c_tau[0] == 0 and c_tau[1] == 0 and (c_tau[2] + c_tau[3] > 0)
+            assert c_var[2] == 0 and c_var[3] == 0 and (c_var[0] + c_var[1] > 0)
