@@ -31,6 +31,7 @@ from .utils import (
     _get_stochtree_version,
     _infer_stochtree_version,
     _posterior_predictive_heuristic_multiplier,
+    _standardize_keep_drop_vars,
     _summarize_interval,
 )
 
@@ -551,11 +552,13 @@ class BCFModel:
                 variable_weights = np.repeat(1 / X_train.shape[1], X_train.shape[1])
             else:
                 variable_weights = np.repeat(1.0, 1)
+        else:
+            variable_weights = np.array(variable_weights, dtype=float, copy=True)
         if np.any(variable_weights < 0):
             raise ValueError("variable_weights cannot have any negative weights")
-        variable_weights_mu = variable_weights
-        variable_weights_tau = variable_weights
-        variable_weights_variance = variable_weights
+        variable_weights_mu = variable_weights.copy()
+        variable_weights_tau = variable_weights.copy()
+        variable_weights_variance = variable_weights.copy()
 
         # Check if previous model JSON is provided and parse it if so
         has_prev_model = previous_model_json is not None
@@ -1154,312 +1157,27 @@ class BCFModel:
         )
 
         # Standardize the keep variable lists to numeric indices
-        if keep_vars_mu is not None:
-            if isinstance(keep_vars_mu, list):
-                if all(isinstance(i, str) for i in keep_vars_mu):
-                    if not np.all(np.isin(keep_vars_mu, X_train.columns)):
-                        raise ValueError(
-                            "keep_vars_mu includes some variable names that are not in X_train"
-                        )
-                    variable_subset_mu = [
-                        i
-                        for i in X_train.shape[1]
-                        if keep_vars_mu.count(X_train.columns.array[i]) > 0
-                    ]
-                elif all(isinstance(i, int) for i in keep_vars_mu):
-                    if any(i >= X_train.shape[1] for i in keep_vars_mu):
-                        raise ValueError(
-                            "keep_vars_mu includes some variable indices that exceed the number of columns in X_train"
-                        )
-                    if any(i < 0 for i in keep_vars_mu):
-                        raise ValueError(
-                            "keep_vars_mu includes some negative variable indices"
-                        )
-                    variable_subset_mu = keep_vars_mu
-                else:
-                    raise ValueError(
-                        "keep_vars_mu must be a list of variable names (str) or column indices (int)"
-                    )
-            elif isinstance(keep_vars_mu, np.ndarray):
-                if keep_vars_mu.dtype == np.str_:
-                    if not np.all(np.isin(keep_vars_mu, X_train.columns)):
-                        raise ValueError(
-                            "keep_vars_mu includes some variable names that are not in X_train"
-                        )
-                    variable_subset_mu = [
-                        i
-                        for i in X_train.shape[1]
-                        if keep_vars_mu.count(X_train.columns.array[i]) > 0
-                    ]
-                else:
-                    if np.any(keep_vars_mu >= X_train.shape[1]):
-                        raise ValueError(
-                            "keep_vars_mu includes some variable indices that exceed the number of columns in X_train"
-                        )
-                    if np.any(keep_vars_mu < 0):
-                        raise ValueError(
-                            "keep_vars_mu includes some negative variable indices"
-                        )
-                    variable_subset_mu = [i for i in keep_vars_mu]
-            else:
-                raise ValueError("keep_vars_mu must be a list or np.array")
-        elif keep_vars_mu is None and drop_vars_mu is not None:
-            if isinstance(drop_vars_mu, list):
-                if all(isinstance(i, str) for i in drop_vars_mu):
-                    if not np.all(np.isin(drop_vars_mu, X_train.columns)):
-                        raise ValueError(
-                            "drop_vars_mu includes some variable names that are not in X_train"
-                        )
-                    variable_subset_mu = [
-                        i
-                        for i in range(X_train.shape[1])
-                        if drop_vars_mu.count(X_train.columns.array[i]) == 0
-                    ]
-                elif all(isinstance(i, int) for i in drop_vars_mu):
-                    if any(i >= X_train.shape[1] for i in drop_vars_mu):
-                        raise ValueError(
-                            "drop_vars_mu includes some variable indices that exceed the number of columns in X_train"
-                        )
-                    if any(i < 0 for i in drop_vars_mu):
-                        raise ValueError(
-                            "drop_vars_mu includes some negative variable indices"
-                        )
-                    variable_subset_mu = [
-                        i for i in range(X_train.shape[1]) if drop_vars_mu.count(i) == 0
-                    ]
-                else:
-                    raise ValueError(
-                        "drop_vars_mu must be a list of variable names (str) or column indices (int)"
-                    )
-            elif isinstance(drop_vars_mu, np.ndarray):
-                if drop_vars_mu.dtype == np.str_:
-                    if not np.all(np.isin(drop_vars_mu, X_train.columns)):
-                        raise ValueError(
-                            "drop_vars_mu includes some variable names that are not in X_train"
-                        )
-                    keep_inds = ~np.isin(X_train.columns.array, drop_vars_mu)
-                    variable_subset_mu = [i for i in keep_inds]
-                else:
-                    if np.any(drop_vars_mu >= X_train.shape[1]):
-                        raise ValueError(
-                            "drop_vars_mu includes some variable indices that exceed the number of columns in X_train"
-                        )
-                    if np.any(drop_vars_mu < 0):
-                        raise ValueError(
-                            "drop_vars_mu includes some negative variable indices"
-                        )
-                    keep_inds = ~np.isin(np.arange(X_train.shape[1]), drop_vars_mu)
-                    variable_subset_mu = [i for i in keep_inds]
-            else:
-                raise ValueError("drop_vars_mu must be a list or np.array")
-        else:
-            variable_subset_mu = [i for i in range(X_train.shape[1])]
-        if keep_vars_tau is not None:
-            if isinstance(keep_vars_tau, list):
-                if all(isinstance(i, str) for i in keep_vars_tau):
-                    if not np.all(np.isin(keep_vars_tau, X_train.columns)):
-                        raise ValueError(
-                            "keep_vars_tau includes some variable names that are not in X_train"
-                        )
-                    variable_subset_tau = [
-                        i
-                        for i in range(X_train.shape[1])
-                        if keep_vars_tau.count(X_train.columns.array[i]) > 0
-                    ]
-                elif all(isinstance(i, int) for i in keep_vars_tau):
-                    if any(i >= X_train.shape[1] for i in keep_vars_tau):
-                        raise ValueError(
-                            "keep_vars_tau includes some variable indices that exceed the number of columns in X_train"
-                        )
-                    if any(i < 0 for i in keep_vars_tau):
-                        raise ValueError(
-                            "keep_vars_tau includes some negative variable indices"
-                        )
-                    variable_subset_tau = keep_vars_tau
-                else:
-                    raise ValueError(
-                        "keep_vars_tau must be a list of variable names (str) or column indices (int)"
-                    )
-            elif isinstance(keep_vars_tau, np.ndarray):
-                if keep_vars_tau.dtype == np.str_:
-                    if not np.all(np.isin(keep_vars_tau, X_train.columns)):
-                        raise ValueError(
-                            "keep_vars_tau includes some variable names that are not in X_train"
-                        )
-                    variable_subset_tau = [
-                        i
-                        for i in range(X_train.shape[1])
-                        if keep_vars_tau.count(X_train.columns.array[i]) > 0
-                    ]
-                else:
-                    if np.any(keep_vars_tau >= X_train.shape[1]):
-                        raise ValueError(
-                            "keep_vars_tau includes some variable indices that exceed the number of columns in X_train"
-                        )
-                    if np.any(keep_vars_tau < 0):
-                        raise ValueError(
-                            "keep_vars_tau includes some negative variable indices"
-                        )
-                    variable_subset_tau = [i for i in keep_vars_tau]
-            else:
-                raise ValueError("keep_vars_tau must be a list or np.array")
-        elif keep_vars_tau is None and drop_vars_tau is not None:
-            if isinstance(drop_vars_tau, list):
-                if all(isinstance(i, str) for i in drop_vars_tau):
-                    if not np.all(np.isin(drop_vars_tau, X_train.columns)):
-                        raise ValueError(
-                            "drop_vars_tau includes some variable names that are not in X_train"
-                        )
-                    variable_subset_tau = [
-                        i
-                        for i in range(X_train.shape[1])
-                        if drop_vars_tau.count(X_train.columns.array[i]) == 0
-                    ]
-                elif all(isinstance(i, int) for i in drop_vars_tau):
-                    if any(i >= X_train.shape[1] for i in drop_vars_tau):
-                        raise ValueError(
-                            "drop_vars_tau includes some variable indices that exceed the number of columns in X_train"
-                        )
-                    if any(i < 0 for i in drop_vars_tau):
-                        raise ValueError(
-                            "drop_vars_tau includes some negative variable indices"
-                        )
-                    variable_subset_tau = [
-                        i
-                        for i in range(X_train.shape[1])
-                        if drop_vars_tau.count(i) == 0
-                    ]
-                else:
-                    raise ValueError(
-                        "drop_vars_tau must be a list of variable names (str) or column indices (int)"
-                    )
-            elif isinstance(drop_vars_tau, np.ndarray):
-                if drop_vars_tau.dtype == np.str_:
-                    if not np.all(np.isin(drop_vars_tau, X_train.columns)):
-                        raise ValueError(
-                            "drop_vars_tau includes some variable names that are not in X_train"
-                        )
-                    keep_inds = ~np.isin(X_train.columns.array, drop_vars_tau)
-                    variable_subset_tau = [i for i in keep_inds]
-                else:
-                    if np.any(drop_vars_tau >= X_train.shape[1]):
-                        raise ValueError(
-                            "drop_vars_tau includes some variable indices that exceed the number of columns in X_train"
-                        )
-                    if np.any(drop_vars_tau < 0):
-                        raise ValueError(
-                            "drop_vars_tau includes some negative variable indices"
-                        )
-                    keep_inds = ~np.isin(np.arange(X_train.shape[1]), drop_vars_tau)
-                    variable_subset_tau = [i for i in keep_inds]
-            else:
-                raise ValueError("drop_vars_tau must be a list or np.array")
-        else:
-            variable_subset_tau = [i for i in range(X_train.shape[1])]
-        if keep_vars_variance is not None:
-            if isinstance(keep_vars_variance, list):
-                if all(isinstance(i, str) for i in keep_vars_variance):
-                    if not np.all(np.isin(keep_vars_variance, X_train.columns)):
-                        raise ValueError(
-                            "keep_vars_variance includes some variable names that are not in X_train"
-                        )
-                    variable_subset_variance = [
-                        i
-                        for i in range(X_train.shape[1])
-                        if keep_vars_variance.count(X_train.columns.array[i]) > 0
-                    ]
-                elif all(isinstance(i, int) for i in keep_vars_variance):
-                    if any(i >= X_train.shape[1] for i in keep_vars_variance):
-                        raise ValueError(
-                            "keep_vars_variance includes some variable indices that exceed the number of columns in X_train"
-                        )
-                    if any(i < 0 for i in keep_vars_variance):
-                        raise ValueError(
-                            "keep_vars_variance includes some negative variable indices"
-                        )
-                    variable_subset_variance = keep_vars_variance
-                else:
-                    raise ValueError(
-                        "keep_vars_variance must be a list of variable names (str) or column indices (int)"
-                    )
-            elif isinstance(keep_vars_variance, np.ndarray):
-                if keep_vars_variance.dtype == np.str_:
-                    if not np.all(np.isin(keep_vars_variance, X_train.columns)):
-                        raise ValueError(
-                            "keep_vars_variance includes some variable names that are not in X_train"
-                        )
-                    variable_subset_variance = [
-                        i
-                        for i in range(X_train.shape[1])
-                        if keep_vars_variance.count(X_train.columns.array[i]) > 0
-                    ]
-                else:
-                    if np.any(keep_vars_variance >= X_train.shape[1]):
-                        raise ValueError(
-                            "keep_vars_variance includes some variable indices that exceed the number of columns in X_train"
-                        )
-                    if np.any(keep_vars_variance < 0):
-                        raise ValueError(
-                            "keep_vars_variance includes some negative variable indices"
-                        )
-                    variable_subset_variance = [i for i in keep_vars_variance]
-            else:
-                raise ValueError("keep_vars_variance must be a list or np.array")
-        elif keep_vars_variance is None and drop_vars_variance is not None:
-            if isinstance(drop_vars_variance, list):
-                if all(isinstance(i, str) for i in drop_vars_variance):
-                    if not np.all(np.isin(drop_vars_variance, X_train.columns)):
-                        raise ValueError(
-                            "drop_vars_variance includes some variable names that are not in X_train"
-                        )
-                    variable_subset_variance = [
-                        i
-                        for i in range(X_train.shape[1])
-                        if drop_vars_variance.count(X_train.columns.array[i]) == 0
-                    ]
-                elif all(isinstance(i, int) for i in drop_vars_variance):
-                    if any(i >= X_train.shape[1] for i in drop_vars_variance):
-                        raise ValueError(
-                            "drop_vars_variance includes some variable indices that exceed the number of columns in X_train"
-                        )
-                    if any(i < 0 for i in drop_vars_variance):
-                        raise ValueError(
-                            "drop_vars_variance includes some negative variable indices"
-                        )
-                    variable_subset_variance = [
-                        i
-                        for i in range(X_train.shape[1])
-                        if drop_vars_variance.count(i) == 0
-                    ]
-                else:
-                    raise ValueError(
-                        "drop_vars_variance must be a list of variable names (str) or column indices (int)"
-                    )
-            elif isinstance(drop_vars_variance, np.ndarray):
-                if drop_vars_variance.dtype == np.str_:
-                    if not np.all(np.isin(drop_vars_variance, X_train.columns)):
-                        raise ValueError(
-                            "drop_vars_variance includes some variable names that are not in X_train"
-                        )
-                    keep_inds = ~np.isin(X_train.columns.array, drop_vars_variance)
-                    variable_subset_variance = [i for i in keep_inds]
-                else:
-                    if np.any(drop_vars_variance >= X_train.shape[1]):
-                        raise ValueError(
-                            "drop_vars_variance includes some variable indices that exceed the number of columns in X_train"
-                        )
-                    if np.any(drop_vars_variance < 0):
-                        raise ValueError(
-                            "drop_vars_variance includes some negative variable indices"
-                        )
-                    keep_inds = ~np.isin(
-                        np.arange(X_train.shape[1]), drop_vars_variance
-                    )
-                    variable_subset_variance = [i for i in keep_inds]
-            else:
-                raise ValueError("drop_vars_variance must be a list or np.array")
-        else:
-            variable_subset_variance = [i for i in range(X_train.shape[1])]
+        variable_subset_mu = _standardize_keep_drop_vars(
+            X_train,
+            keep_vars_mu,
+            drop_vars_mu,
+            "keep_vars_mu",
+            "drop_vars_mu",
+        )
+        variable_subset_tau = _standardize_keep_drop_vars(
+            X_train,
+            keep_vars_tau,
+            drop_vars_tau,
+            "keep_vars_tau",
+            "drop_vars_tau",
+        )
+        variable_subset_variance = _standardize_keep_drop_vars(
+            X_train,
+            keep_vars_variance,
+            drop_vars_variance,
+            "keep_vars_variance",
+            "drop_vars_variance",
+        )
 
         # Determine whether a test set is provided
         self.has_test = X_test is not None

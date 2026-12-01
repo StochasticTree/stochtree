@@ -1862,3 +1862,97 @@ class TestLeafVariancePrior:
             m_def_unstd.leaf_scale_samples, m_exp_unstd.leaf_scale_samples
         )
 
+
+class TestBARTKeepDropVars:
+    def test_keep_drop_vars_and_forest_isolation(self):
+        rng = np.random.default_rng(0)
+        n = 160
+        X = rng.uniform(size=(n, 4))
+        df = pd.DataFrame(X, columns=["x0", "x1", "x2", "x3"])
+        y = X.sum(axis=1) + (0.1 + X[:, 3]) * rng.standard_normal(n)
+
+        # 1. drop_vars as list vs np.ndarray of indices produce identical splits and exclude dropped var
+        m_list = BARTModel()
+        m_list.sample(
+            X_train=X,
+            y_train=y,
+            num_gfr=3,
+            num_burnin=0,
+            num_mcmc=15,
+            general_params={"random_seed": 1},
+            mean_forest_params={"drop_vars": [0]},
+        )
+        m_arr = BARTModel()
+        m_arr.sample(
+            X_train=X,
+            y_train=y,
+            num_gfr=3,
+            num_burnin=0,
+            num_mcmc=15,
+            general_params={"random_seed": 1},
+            mean_forest_params={"drop_vars": np.array([0])},
+        )
+        counts_list = m_list.forest_container_mean.get_overall_split_counts(4)
+        counts_arr = m_arr.forest_container_mean.get_overall_split_counts(4)
+        np.testing.assert_array_equal(counts_list, counts_arr)
+        np.testing.assert_array_equal(m_list.y_hat_train, m_arr.y_hat_train)
+        assert counts_arr[0] == 0
+        assert np.all(counts_arr[1:] > 0)
+
+        # 2. keep_vars / drop_vars as list[str] and np.ndarray[str] on DataFrame (mean & variance forests)
+        for keep_spec in (["x2", "x3"], np.array(["x2", "x3"])):
+            m_df = BARTModel()
+            m_df.sample(
+                X_train=df,
+                y_train=y,
+                num_gfr=3,
+                num_burnin=0,
+                num_mcmc=15,
+                general_params={"random_seed": 2},
+                mean_forest_params={"keep_vars": keep_spec},
+                variance_forest_params={"num_trees": 10, "drop_vars": keep_spec},
+            )
+            mean_counts = m_df.forest_container_mean.get_overall_split_counts(4)
+            var_counts = m_df.forest_container_variance.get_overall_split_counts(4)
+            assert mean_counts[0] == 0 and mean_counts[1] == 0
+            assert mean_counts[2] > 0 and mean_counts[3] > 0
+            assert var_counts[2] == 0 and var_counts[3] == 0
+            assert var_counts[0] + var_counts[1] > 0
+
+        # 3. Restricting mean forest does not leak to variance forest or mutate caller variable_weights
+        w_caller = np.full(4, 0.25)
+        w_expected = w_caller.copy()
+        m_iso = BARTModel()
+        m_iso.sample(
+            X_train=X,
+            y_train=y,
+            num_gfr=3,
+            num_burnin=0,
+            num_mcmc=15,
+            general_params={"random_seed": 3, "variable_weights": w_caller},
+            mean_forest_params={"keep_vars": [0, 1]},
+            variance_forest_params={"num_trees": 10},
+        )
+        np.testing.assert_array_equal(w_caller, w_expected)
+        mean_iso = m_iso.forest_container_mean.get_overall_split_counts(4)
+        var_iso = m_iso.forest_container_variance.get_overall_split_counts(4)
+        assert mean_iso[2] == 0 and mean_iso[3] == 0
+        assert var_iso[2] + var_iso[3] > 0
+
+        # 4. Validation errors
+        with pytest.raises(ValueError, match="DataFrame"):
+            BARTModel().sample(
+                X_train=X, y_train=y, num_gfr=0, num_mcmc=2,
+                mean_forest_params={"keep_vars": ["x0"]},
+            )
+        with pytest.raises(ValueError, match="not in X_train"):
+            BARTModel().sample(
+                X_train=df, y_train=y, num_gfr=0, num_mcmc=2,
+                mean_forest_params={"drop_vars": np.array(["missing_col"])},
+            )
+        with pytest.raises(ValueError):
+            BARTModel().sample(
+                X_train=X, y_train=y, num_gfr=0, num_mcmc=2,
+                mean_forest_params={"keep_vars": [True, False, True, False]},
+            )
+

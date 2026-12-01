@@ -535,3 +535,90 @@ def _compute_sample_dim(predictions: np.ndarray, num_samples: int) -> int:
             "No posterior dimension was found that matches the number of posterior draws"
         )
     return matches[0]
+
+
+def _standardize_keep_drop_vars(
+    X_train,
+    keep_vars,
+    drop_vars,
+    keep_name: str,
+    drop_name: str,
+) -> list:
+    """Resolve ``keep_vars`` / ``drop_vars`` (lists or 1D NumPy arrays of column names or 0-based indices) into a list of kept 0-based column indices."""
+    num_cols = X_train.shape[1]
+
+    def _to_elements(spec, param_name: str) -> list:
+        if isinstance(spec, list):
+            return spec
+        if isinstance(spec, np.ndarray):
+            if spec.ndim != 1:
+                raise ValueError(f"{param_name} must be a 1-dimensional np.array")
+            return spec.tolist()
+        raise ValueError(f"{param_name} must be a list or np.array")
+
+    def _is_int_index(val) -> bool:
+        return isinstance(val, (int, np.integer)) and not isinstance(
+            val, (bool, np.bool_)
+        )
+
+    if keep_vars is not None:
+        items = _to_elements(keep_vars, keep_name)
+        if len(items) > 0 and all(isinstance(x, (str, np.str_)) for x in items):
+            if not hasattr(X_train, "columns"):
+                raise ValueError(
+                    f"{keep_name} specifies variable names, which requires X_train to be a pandas DataFrame"
+                )
+            col_names = list(X_train.columns)
+            if not np.all(np.isin(items, col_names)):
+                raise ValueError(
+                    f"{keep_name} includes some variable names that are not in X_train"
+                )
+            keep_set = set(items)
+            return [i for i in range(num_cols) if col_names[i] in keep_set]
+        elif len(items) > 0 and all(_is_int_index(x) for x in items):
+            if any(x >= num_cols for x in items):
+                raise ValueError(
+                    f"{keep_name} includes some variable indices that exceed the number of columns in X_train"
+                )
+            if any(x < 0 for x in items):
+                raise ValueError(
+                    f"{keep_name} includes some negative variable indices"
+                )
+            return [int(x) for x in items]
+        else:
+            raise ValueError(
+                f"{keep_name} must be a list or np.array of variable names (str) or column indices (int)"
+            )
+    elif drop_vars is not None:
+        items = _to_elements(drop_vars, drop_name)
+        if len(items) == 0:
+            return list(range(num_cols))
+        if all(isinstance(x, (str, np.str_)) for x in items):
+            if not hasattr(X_train, "columns"):
+                raise ValueError(
+                    f"{drop_name} specifies variable names, which requires X_train to be a pandas DataFrame"
+                )
+            col_names = list(X_train.columns)
+            if not np.all(np.isin(items, col_names)):
+                raise ValueError(
+                    f"{drop_name} includes some variable names that are not in X_train"
+                )
+            drop_set = set(items)
+            return [i for i in range(num_cols) if col_names[i] not in drop_set]
+        elif all(_is_int_index(x) for x in items):
+            if any(x >= num_cols for x in items):
+                raise ValueError(
+                    f"{drop_name} includes some variable indices that exceed the number of columns in X_train"
+                )
+            if any(x < 0 for x in items):
+                raise ValueError(
+                    f"{drop_name} includes some negative variable indices"
+                )
+            drop_set = {int(x) for x in items}
+            return [i for i in range(num_cols) if i not in drop_set]
+        else:
+            raise ValueError(
+                f"{drop_name} must be a list or np.array of variable names (str) or column indices (int)"
+            )
+    else:
+        return list(range(num_cols))
