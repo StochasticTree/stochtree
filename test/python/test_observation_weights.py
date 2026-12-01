@@ -391,3 +391,60 @@ class TestBCFObservationWeights:
         )
         assert np.all(np.isfinite(m_zero.y_hat_train))
         assert np.all(np.isfinite(m_zero.tau_hat_train))
+
+    def test_noncontiguous_observation_weights_bart_and_bcf(self):
+        """Column slices, negative-stride slices, and read-only views match contiguous copies bit-for-bit."""
+        X_train, Z_train, y_train, pi_train, _, _, _, n_train, _ = make_bcf_data(n=100, seed=12)
+        rng = np.random.default_rng(12)
+        w_base = rng.uniform(0.5, 2.5, n_train)
+
+        # Column of a 2-D matrix (non-unit positive stride)
+        mat = np.column_stack([X_train, y_train, w_base])
+        w_col = mat[:, -1]
+        # Reversed slice of reversed array (negative stride)
+        w_neg = np.ascontiguousarray(w_base[::-1])[::-1]
+        # Read-only view
+        w_ro = w_base.copy()
+        w_ro.setflags(write=False)
+        assert not w_col.flags.c_contiguous
+        assert not w_neg.flags.c_contiguous
+        assert not w_ro.flags.writeable
+
+        # BART
+        bart_ref = BARTModel()
+        bart_ref.sample(
+            X_train=X_train, y_train=y_train,
+            observation_weights=w_base.copy(),
+            num_gfr=3, num_burnin=5, num_mcmc=10,
+            general_params={"random_seed": 21},
+        )
+        for w_view in (w_col, w_neg, w_ro):
+            m = BARTModel()
+            m.sample(
+                X_train=X_train, y_train=y_train,
+                observation_weights=w_view,
+                num_gfr=3, num_burnin=5, num_mcmc=10,
+                general_params={"random_seed": 21},
+            )
+            np.testing.assert_array_equal(m.y_hat_train, bart_ref.y_hat_train)
+            np.testing.assert_array_equal(m.global_var_samples, bart_ref.global_var_samples)
+
+        # BCF
+        bcf_ref = BCFModel()
+        bcf_ref.sample(
+            X_train=X_train, Z_train=Z_train, y_train=y_train, propensity_train=pi_train,
+            observation_weights=w_base.copy(),
+            num_gfr=3, num_burnin=5, num_mcmc=10,
+            general_params={"random_seed": 22},
+        )
+        for w_view in (w_col, w_neg, w_ro):
+            m = BCFModel()
+            m.sample(
+                X_train=X_train, Z_train=Z_train, y_train=y_train, propensity_train=pi_train,
+                observation_weights=w_view,
+                num_gfr=3, num_burnin=5, num_mcmc=10,
+                general_params={"random_seed": 22},
+            )
+            np.testing.assert_array_equal(m.y_hat_train, bcf_ref.y_hat_train)
+            np.testing.assert_array_equal(m.tau_hat_train, bcf_ref.tau_hat_train)
+            np.testing.assert_array_equal(m.global_var_samples, bcf_ref.global_var_samples)

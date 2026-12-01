@@ -105,16 +105,11 @@ class Dataset:
         """
         if not isinstance(variance_weights, np.ndarray):
             raise ValueError("variance_weights must be a numpy array.")
-        variance_weights_ = np.squeeze(variance_weights)
+        variance_weights_ = np.ascontiguousarray(np.squeeze(variance_weights), dtype=float)
         if variance_weights_.ndim != 1:
             raise ValueError("variance_weights must be a 1-dimensional numpy array.")
-        # if variance_weights_.flags.writeable:
-        #     variance_weights_passed_ = variance_weights_
-        # else:
-        #     variance_weights_passed_ = variance_weights_.copy()
         n = variance_weights_.size
         self.dataset_cpp.AddVarianceWeights(variance_weights_, n)
-        # self.dataset_cpp.AddVarianceWeights(variance_weights_passed_, n)
 
     def update_variance_weights(
         self, variance_weights: np.array, exponentiate: bool = False
@@ -136,20 +131,15 @@ class Dataset:
             )
         if not isinstance(variance_weights, np.ndarray):
             raise ValueError("variance_weights must be a numpy array.")
-        variance_weights_ = np.squeeze(variance_weights)
+        variance_weights_ = np.ascontiguousarray(np.squeeze(variance_weights), dtype=float)
         n = variance_weights_.size
         if variance_weights_.ndim != 1:
             raise ValueError("variance_weights must be a 1-dimensional numpy array.")
-        # if variance_weights_.flags.writeable:
-        #     variance_weights_passed_ = variance_weights_
-        # else:
-        #     variance_weights_passed_ = variance_weights_.copy()
         if self.num_observations() != n:
             raise ValueError(
                 f"The number of rows in the new variance_weights vector ({n}) must match the number of rows in the existing vector ({self.num_observations()})."
             )
         self.dataset_cpp.UpdateVarianceWeights(variance_weights_, n, exponentiate)
-        # self.dataset_cpp.UpdateVarianceWeights(variance_weights_passed_, n, exponentiate)
 
     def num_observations(self) -> int:
         """
@@ -320,8 +310,9 @@ class Residual:
         residual : np.array
             Univariate numpy array of residual values.
         """
-        n = residual.size
-        self.residual_cpp = ResidualCpp(residual, n)
+        residual_ = np.ascontiguousarray(residual, dtype=float)
+        n = residual_.size
+        self.residual_cpp = ResidualCpp(residual_, n)
 
     def get_residual(self) -> np.array:
         """
@@ -343,8 +334,9 @@ class Residual:
         new_vector : np.array
             Univariate numpy array of new residual values.
         """
-        n = new_vector.size
-        self.residual_cpp.ReplaceData(new_vector, n)
+        new_vector_ = np.ascontiguousarray(new_vector, dtype=float)
+        n = new_vector_.size
+        self.residual_cpp.ReplaceData(new_vector_, n)
 
     def add_vector(self, update_vector: np.array) -> None:
         """
@@ -357,7 +349,7 @@ class Residual:
         """
         if not isinstance(update_vector, np.ndarray):
             raise ValueError("update_vector must be a numpy array.")
-        update_vector_ = np.squeeze(update_vector)
+        update_vector_ = np.ascontiguousarray(np.squeeze(update_vector), dtype=float)
         if not update_vector_.ndim == 1:
             raise ValueError("update_vector must be a 1-dimensional numpy array.")
         n = update_vector_.size
@@ -374,7 +366,7 @@ class Residual:
         """
         if not isinstance(update_vector, np.ndarray):
             raise ValueError("update_vector must be a numpy array.")
-        update_vector_ = np.squeeze(update_vector)
+        update_vector_ = np.ascontiguousarray(np.squeeze(update_vector), dtype=float)
         if not update_vector_.ndim == 1:
             raise ValueError("update_vector must be a 1-dimensional numpy array.")
         n = update_vector_.size

@@ -33,7 +33,7 @@ class RandomEffectsDataset:
         group_labels : np.array
             One-dimensional numpy array of group labels.
         """
-        group_labels_ = np.squeeze(group_labels)
+        group_labels_ = np.ascontiguousarray(np.squeeze(group_labels))
         if group_labels_.ndim > 1:
             raise ValueError(
                 "group_labels must be a one-dimensional numpy array of group indices"
@@ -50,7 +50,7 @@ class RandomEffectsDataset:
         group_labels : np.array
             One-dimensional numpy array of group labels.
         """
-        group_labels_ = np.squeeze(group_labels)
+        group_labels_ = np.ascontiguousarray(np.squeeze(group_labels))
         if group_labels_.ndim > 1:
             raise ValueError(
                 "group_labels must be a one-dimensional numpy array of group indices"
@@ -104,10 +104,12 @@ class RandomEffectsDataset:
         variance_weights : np.array
             Univariate numpy array of variance weights.
         """
-        variance_weights_ = np.squeeze(variance_weights)
-        if variance_weights_.ndim > 1:
+        if not isinstance(variance_weights, np.ndarray):
+            raise ValueError("variance_weights must be a numpy array.")
+        variance_weights_ = np.ascontiguousarray(np.squeeze(variance_weights), dtype=float)
+        if variance_weights_.ndim != 1:
             raise ValueError(
-                "variance_weights must be a one-dimensional numpy array of group indices"
+                "variance_weights must be a 1-dimensional numpy array."
             )
         n = variance_weights_.shape[0]
         self.rfx_dataset_cpp.AddVarianceWeights(variance_weights_, n)
@@ -132,17 +134,17 @@ class RandomEffectsDataset:
             )
         if not isinstance(variance_weights, np.ndarray):
             raise ValueError("variance_weights must be a numpy array.")
-        variance_weights_ = np.squeeze(variance_weights)
-        if variance_weights_.ndim > 1:
+        variance_weights_ = np.ascontiguousarray(np.squeeze(variance_weights), dtype=float)
+        if variance_weights_.ndim != 1:
             raise ValueError(
-                "variance_weights must be a one-dimensional numpy array of group indices"
+                "variance_weights must be a 1-dimensional numpy array."
             )
         n = variance_weights_.shape[0]
         if self.num_observations() != n:
             raise ValueError(
                 f"The number of rows in the new variance_weights vector ({n}) must match the number of rows in the existing vector ({self.num_observations()})."
             )
-        self.rfx_dataset_cpp.UpdateVarianceWeights(variance_weights, n, exponentiate)
+        self.rfx_dataset_cpp.UpdateVarianceWeights(variance_weights_, n, exponentiate)
 
     def get_group_labels(self) -> np.array:
         """
