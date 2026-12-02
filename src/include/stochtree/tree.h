@@ -12,6 +12,7 @@
 #include <stochtree/meta.h>
 #include <Eigen/Dense>
 
+#include <cmath>
 #include <cstdint>
 #include <stack>
 #include <string>
@@ -315,7 +316,7 @@ class Tree {
    * \param nid ID of node being queried
    */
   std::int32_t DefaultChild(std::int32_t nid) const {
-    return cleft_[nid];
+    return cright_[nid];
   }
   
   /*!
@@ -850,7 +851,7 @@ inline bool SplitTrueCategorical(double fvalue, std::vector<std::uint32_t> const
   auto max_representable_int
       = std::min(static_cast<double>(std::numeric_limits<std::uint32_t>::max()),
           static_cast<double>(std::uint64_t(1) << std::numeric_limits<double>::digits));
-  if (fvalue < 0 || std::fabs(fvalue) > max_representable_int) {
+  if (std::isnan(fvalue) || fvalue < 0 || std::fabs(fvalue) > max_representable_int) {
     category_matched = false;
   } else {
     auto const category_value = static_cast<std::uint32_t>(fvalue);
