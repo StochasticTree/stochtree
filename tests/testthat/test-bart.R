@@ -1283,3 +1283,60 @@ test_that("BART continuous default sigma2_leaf_scale matches var(resid)/(2*m)", 
   expect_equal(m_def_unstd$sigma2_leaf_samples, m_exp_unstd$sigma2_leaf_samples, tolerance = 0)
 })
 
+test_that("GFR scans numeric cutpoints across ties on bin boundaries (#447)", {
+  # 1. Integer covariate 0..9 repeated 20 times (n = 200 > cutpoint_grid_size = 100)
+  x_int <- matrix(rep(0:9, each = 20) * 1.0, ncol = 1)
+  y_int <- ifelse(x_int[, 1] > 4.5, 10.0, 0.0)
+  m_int <- suppressWarnings(bart(
+    X_train = x_int,
+    y_train = y_int,
+    num_gfr = 1,
+    num_burnin = 0,
+    num_mcmc = 0,
+    general_params = list(
+      random_seed = 1,
+      keep_gfr = TRUE,
+      standardize = FALSE,
+      sample_sigma2_global = FALSE,
+      sigma2_global_init = 0.01
+    ),
+    mean_forest_params = list(
+      num_trees = 1,
+      max_depth = 1,
+      sample_sigma2_leaf = FALSE,
+      sigma2_leaf_init = 25.0
+    )
+  ))
+  expect_false(m_int$mean_forests$is_leaf_node(0, 0, 0))
+  expect_equal(m_int$mean_forests$node_split_threshold(0, 0, 0), 4.0, tolerance = 0)
+
+  # 2. Duplicated continuous covariate with odd step_size = 3 (n = 300, grid = 100)
+  # Each bin spans 2 duplicated pairs (4 rows), so bin 37 (1-indexed) ends at unique_vals[74] (~0.4901).
+  unique_vals <- seq(0.01, 0.99, length.out = 150)
+  x_dup <- matrix(rep(unique_vals, each = 2), ncol = 1)
+  y_dup <- ifelse(x_dup[, 1] > 0.493, 10.0, 0.0)
+  m_dup <- bart(
+    X_train = x_dup,
+    y_train = y_dup,
+    num_gfr = 1,
+    num_burnin = 0,
+    num_mcmc = 0,
+    general_params = list(
+      random_seed = 1,
+      keep_gfr = TRUE,
+      standardize = FALSE,
+      sample_sigma2_global = FALSE,
+      sigma2_global_init = 0.01
+    ),
+    mean_forest_params = list(
+      num_trees = 1,
+      max_depth = 1,
+      sample_sigma2_leaf = FALSE,
+      sigma2_leaf_init = 25.0
+    )
+  )
+  expect_false(m_dup$mean_forests$is_leaf_node(0, 0, 0))
+  expect_equal(m_dup$mean_forests$node_split_threshold(0, 0, 0), unique_vals[74], tolerance = 0)
+})
+
+
