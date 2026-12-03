@@ -6,7 +6,9 @@
 #include <testutils.h>
 #include <stochtree/data.h>
 #include <stochtree/ensemble.h>
+#include <stochtree/leaf_model.h>
 #include <stochtree/log.h>
+#include <stochtree/ordinal_sampler.h>
 #include <stochtree/partition_tracker.h>
 #include <stochtree/tree.h>
 #include <stochtree/tree_sampler.h>
@@ -288,5 +290,181 @@ TEST(Forest, VarianceWeightsAndZeroPrecision) {
   // Weighted sum of squares: 4.0 * 4.0 + 0.5 * 100.0 = 66.0
   EXPECT_DOUBLE_EQ(global_var.PosteriorScale(residual.GetData(), dataset.GetVarWeights(), 1.5, 2.0), 2.0 + 0.5 * 66.0);
 }
+
+TEST(Forest, CloglogTruncatedExponentialHelpers) {
+  const double inf = std::numeric_limits<double>::infinity();
+  const double qnan = std::numeric_limits<double>::quiet_NaN();
+  const double dbl_min = std::numeric_limits<double>::min();
+
+  // Zero/near-zero rate Taylor branch and u = 0 positive floor
+  double d_u0_r0 = StochTree::sample_truncated_exponential_high(0.0, 0.0, 1.0);
+  EXPECT_DOUBLE_EQ(d_u0_r0, dbl_min);
+
+  double d_mid_r0 = StochTree::sample_truncated_exponential_high(0.5, 0.0, 1.0);
+  EXPECT_NEAR(d_mid_r0, 0.5, 1e-15);
+
+  double r_tiny = 1e-12;
+  double d_mid_rtiny = StochTree::sample_truncated_exponential_high(0.5, r_tiny, 1.0);
+  EXPECT_NEAR(d_mid_rtiny, 0.5 * (1.0 - 0.5 * r_tiny * 0.5), 1e-15);
+
+  double d_u0_r1 = StochTree::sample_truncated_exponential_high(0.0, 1.0, 1.0);
+  EXPECT_DOUBLE_EQ(d_u0_r1, dbl_min);
+
+  // Infinite rate and finite-input product overflow (rate * high = +inf)
+  double d_rinf = StochTree::sample_truncated_exponential_high(0.5, inf, 1.0);
+  EXPECT_DOUBLE_EQ(d_rinf, dbl_min);
+
+  double d_large_finite = StochTree::sample_truncated_exponential_high(0.5, 1e300, 100.0);
+  EXPECT_NEAR(d_large_finite, std::log(2.0) * 1e-300, 1e-312);
+
+  double d_prod_inf = StochTree::sample_truncated_exponential_high(0.5, 1e300, 1e10);
+  EXPECT_NEAR(d_prod_inf, std::log(2.0) * 1e-300, 1e-312);
+
+  double d_u1_prod_inf = StochTree::sample_truncated_exponential_high(1.0, 1e300, 1e10);
+  EXPECT_DOUBLE_EQ(d_u1_prod_inf, 1e10);
+
+  // Subnormal upper bound (high < DBL_MIN)
+  double sub_high = 1e-310;
+  double d_sub = StochTree::sample_truncated_exponential_high(0.5, 0.0, sub_high);
+  EXPECT_GT(d_sub, 0.0);
+  EXPECT_LE(d_sub, sub_high);
+  EXPECT_NEAR(d_sub, 0.5 * sub_high, 1e-12 * sub_high);
+
+  // Memoryless two-sided and lower-truncated helpers when rate * low >> 709
+  double d_low_high = StochTree::sample_truncated_exponential_low_high(0.5, 1000.0, 1.0, 2.0);
+  EXPECT_GT(d_low_high, 1.0);
+  EXPECT_LE(d_low_high, 2.0);
+  EXPECT_NEAR(d_low_high, 1.0 + std::log(2.0) / 1000.0, 1e-12);
+
+  double d_low = StochTree::sample_truncated_exponential_low(0.5, 1000.0, 1.0);
+  EXPECT_NEAR(d_low, 1.0 + std::log(2.0) / 1000.0, 1e-12);
+
+  // NaN propagation across all arguments (never hitting CHECK_GT with NaN)
+  EXPECT_TRUE(std::isnan(StochTree::sample_truncated_exponential_high(qnan, 1.0, 1.0)));
+  EXPECT_TRUE(std::isnan(StochTree::sample_truncated_exponential_high(0.5, qnan, 1.0)));
+  EXPECT_TRUE(std::isnan(StochTree::sample_truncated_exponential_high(0.5, 1.0, qnan)));
+  EXPECT_TRUE(std::isnan(StochTree::sample_truncated_exponential_low_high(qnan, 1.0, 0.0, 1.0)));
+  EXPECT_TRUE(std::isnan(StochTree::sample_truncated_exponential_low_high(0.5, qnan, 0.0, 1.0)));
+  EXPECT_TRUE(std::isnan(StochTree::sample_truncated_exponential_low_high(0.5, 1.0, qnan, 1.0)));
+  EXPECT_TRUE(std::isnan(StochTree::sample_truncated_exponential_low_high(0.5, 1.0, 0.0, qnan)));
+}
+
+TEST(Forest, UpdateCLogLogModelTreeSyncsFullPrediction) {
+  int n = 4;
+  int p = 1;
+  int num_trees = 2;
+  std::vector<double> covariates = {0.1, 0.3, 0.7, 0.9};
+  std::vector<double> labels = {0.0, 1.0, 0.0, 1.0};
+  std::vector<StochTree::FeatureType> feature_types(p, StochTree::FeatureType::kNumeric);
+
+  StochTree::ForestDataset dataset;
+  dataset.AddCovariates(covariates.data(), n, p, true);
+  dataset.AddAuxiliaryDimension(n);  // slot 0: Z
+  dataset.AddAuxiliaryDimension(n);  // slot 1: lambda / lambda_{-t}
+  StochTree::ColumnVector residual(labels.data(), n);
+
+  StochTree::TreeEnsemble ensemble(num_trees, 1, true);
+  StochTree::TreeSplit split(0.5);
+  ensemble.GetTree(0)->ExpandNode(0, 0, split, -0.4, 0.6);
+  ensemble.GetTree(1)->ExpandNode(0, 0, split, 0.25, -0.15);
+
+  StochTree::ForestTracker tracker(dataset.GetCovariates(), feature_types, num_trees, n);
+  tracker.UpdateSampleTrackers(ensemble, dataset);
+
+  // Pre-tree adjustment (tree_new = false) writes partial sum excluding tree 0
+  StochTree::UpdateCLogLogModelTree(tracker, dataset, residual, ensemble.GetTree(0), 0, false, false);
+  std::vector<double> expected_minus = {0.25, 0.25, -0.15, -0.15};
+  for (int i = 0; i < n; i++) {
+    EXPECT_DOUBLE_EQ(dataset.GetAuxiliaryDataValue(1, i), expected_minus[i]);
+  }
+
+  // Update tree 0 leaves in place and verify post-tree adjustment (tree_new = true) writes full prediction
+  ensemble.GetTree(0)->SetLeaf(1, -1.0);
+  ensemble.GetTree(0)->SetLeaf(2, 1.2);
+  StochTree::UpdateCLogLogModelTree(tracker, dataset, residual, ensemble.GetTree(0), 0, false, true);
+  std::vector<double> expected_full = {-0.75, -0.75, 1.05, 1.05};
+  for (int i = 0; i < n; i++) {
+    EXPECT_DOUBLE_EQ(tracker.GetSamplePrediction(i), expected_full[i]);
+    EXPECT_DOUBLE_EQ(dataset.GetAuxiliaryDataValue(1, i), expected_full[i]);
+  }
+}
+
+TEST(Forest, CloglogClassLabelValidationAndOverflowSplitGuard) {
+  int n = 6;
+  int p = 1;
+  int K = 3;
+  std::vector<double> covariates = {0.1, 0.2, 0.3, 0.7, 0.8, 0.9};
+  std::vector<double> valid_labels = {0.0, 0.0, 0.0, 1.0, 1.0, 2.0};
+  std::vector<StochTree::FeatureType> feature_types(p, StochTree::FeatureType::kNumeric);
+
+  StochTree::ForestDataset dataset;
+  dataset.AddCovariates(covariates.data(), n, p, true);
+  dataset.AddAuxiliaryDimension(n);      // slot 0: Z
+  dataset.AddAuxiliaryDimension(n);      // slot 1: lambda
+  dataset.AddAuxiliaryDimension(K - 1);  // slot 2: gamma
+  dataset.AddAuxiliaryDimension(K);      // slot 3: seg
+  for (int i = 0; i < n; i++) {
+    dataset.SetAuxiliaryDataValue(0, i, 0.5);
+    dataset.SetAuxiliaryDataValue(1, i, 0.0);
+  }
+  dataset.SetAuxiliaryDataValue(2, 0, 0.0);
+  dataset.SetAuxiliaryDataValue(2, 1, 0.2);
+
+  StochTree::OrdinalSampler ordinal_sampler;
+  ordinal_sampler.UpdateCumulativeExpSums(dataset);
+
+  StochTree::ForestTracker tracker_1(dataset.GetCovariates(), feature_types, 1, n);
+  std::mt19937 gen(42);
+
+  // Invalid class labels: negative, >= K, fractional negative/positive, and NaN
+  std::vector<double> bad_values = {
+      -1.0, static_cast<double>(K), -0.5, 1.5, std::numeric_limits<double>::quiet_NaN()
+  };
+  for (double bad_y : bad_values) {
+    std::vector<double> bad_labels = valid_labels;
+    bad_labels[0] = bad_y;
+    StochTree::ColumnVector bad_outcome(bad_labels.data(), n);
+    EXPECT_THROW(
+        ordinal_sampler.UpdateLatentVariables(dataset, bad_outcome.GetData(), gen),
+        std::runtime_error
+    );
+    EXPECT_THROW(
+        ordinal_sampler.UpdateGammaParams(dataset, bad_outcome.GetData(), 2.0, 2.0, 0.0, gen),
+        std::runtime_error
+    );
+    StochTree::CloglogOrdinalSuffStat suff_stat;
+    EXPECT_THROW(
+        suff_stat.IncrementSuffStat(dataset, bad_outcome.GetData(), tracker_1, 0, 0),
+        std::runtime_error
+    );
+  }
+
+  // 2-tree GFRSampleOneIter overflow guard: Tree 1 = 800.0 forces lambda_minus = 800.0 on Tree 0
+  StochTree::ColumnVector valid_outcome(valid_labels.data(), n);
+  StochTree::TreeEnsemble ensemble(2, 1, true);
+  ensemble.GetTree(0)->SetLeaf(0, 0.0);
+  ensemble.GetTree(1)->SetLeaf(0, 800.0);
+  StochTree::ForestTracker tracker(dataset.GetCovariates(), feature_types, 2, n);
+  tracker.UpdateSampleTrackers(ensemble, dataset);
+  StochTree::ForestContainer forests(2, 1, true);
+  StochTree::CloglogOrdinalLeafModel leaf_model(2.0, 2.0);
+  StochTree::TreePrior tree_prior(0.95, 2.0, 1, -1);
+  std::vector<double> variable_weights = {1.0};
+  std::vector<int> sweep_update_indices = {0};
+
+  StochTree::GFRSampleOneIter<StochTree::CloglogOrdinalLeafModel, StochTree::CloglogOrdinalSuffStat>(
+      ensemble, tracker, forests, leaf_model, dataset, valid_outcome, tree_prior, gen,
+      variable_weights, sweep_update_indices, 1.0, feature_types, 100, false, true, false, 1, 1
+  );
+
+  EXPECT_EQ(ensemble.GetTree(0)->NumLeaves(), 1);
+  EXPECT_TRUE(std::isfinite(ensemble.GetTree(0)->LeafValue(0)));
+  for (int i = 0; i < n; i++) {
+    EXPECT_TRUE(std::isfinite(tracker.GetSamplePrediction(i)));
+    EXPECT_TRUE(std::isfinite(dataset.GetAuxiliaryDataValue(1, i)));
+    EXPECT_DOUBLE_EQ(dataset.GetAuxiliaryDataValue(1, i), tracker.GetSamplePrediction(i));
+  }
+}
+
 
 
