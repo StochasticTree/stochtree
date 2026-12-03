@@ -1956,3 +1956,62 @@ class TestBARTKeepDropVars:
                 mean_forest_params={"keep_vars": [True, False, True, False]},
             )
 
+    def test_gfr_numeric_cutpoints_with_ties(self):
+        # 1. Integer covariate 0..9 repeated 20 times (n = 200 > cutpoint_grid_size = 100)
+        x_int = np.repeat(np.arange(10, dtype=float), 20)[:, None]
+        y_int = np.where(x_int[:, 0] > 4.5, 10.0, 0.0)
+        with pytest.warns(UserWarning):
+            m_int = BARTModel()
+            m_int.sample(
+                X_train=x_int,
+                y_train=y_int,
+                num_gfr=1,
+                num_burnin=0,
+                num_mcmc=0,
+                general_params={
+                    "random_seed": 1,
+                    "keep_gfr": True,
+                    "standardize": False,
+                    "sample_sigma2_global": False,
+                    "sigma2_init": 0.01,
+                },
+                mean_forest_params={
+                    "num_trees": 1,
+                    "max_depth": 1,
+                    "sample_sigma2_leaf": False,
+                    "sigma2_leaf_init": 25.0,
+                },
+            )
+        assert not m_int.forest_container_mean.is_leaf_node(0, 0, 0)
+        assert m_int.forest_container_mean.node_split_threshold(0, 0, 0) == 4.0
+
+        # 2. Duplicated continuous covariate with odd step_size = 3 (n = 300, grid = 100)
+        # Each bin spans 2 duplicated pairs (4 rows), so bin 36 ends at unique_vals[73] (~0.4901).
+        unique_vals = np.linspace(0.01, 0.99, 150)
+        x_dup = np.repeat(unique_vals, 2)[:, None]
+        y_dup = np.where(x_dup[:, 0] > 0.493, 10.0, 0.0)
+        m_dup = BARTModel()
+        m_dup.sample(
+            X_train=x_dup,
+            y_train=y_dup,
+            num_gfr=1,
+            num_burnin=0,
+            num_mcmc=0,
+            general_params={
+                "random_seed": 1,
+                "keep_gfr": True,
+                "standardize": False,
+                "sample_sigma2_global": False,
+                "sigma2_init": 0.01,
+            },
+            mean_forest_params={
+                "num_trees": 1,
+                "max_depth": 1,
+                "sample_sigma2_leaf": False,
+                "sigma2_leaf_init": 25.0,
+            },
+        )
+        assert not m_dup.forest_container_mean.is_leaf_node(0, 0, 0)
+        assert m_dup.forest_container_mean.node_split_threshold(0, 0, 0) == unique_vals[73]
+
+
