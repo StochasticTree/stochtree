@@ -810,3 +810,76 @@ test_that("Random Effects BCF with Offset Numbering", {
     fixed = TRUE
   )))
 })
+
+test_that("Unseen random effects group IDs raise errors without mutating label maps", {
+  skip_on_cran()
+
+  n <- 30
+  group <- rep(c(3L, 5L, 9L), each = 10)
+  idx <- seq_len(n)
+  X <- cbind(sin(idx), cos(idx))
+  Z <- as.numeric(idx %% 2 == 0)
+  pi_vec <- rep(0.5, n)
+  y <- rep(c(-5, 0, 5), each = 10) + 0.5 * Z + 0.1 * sin(3 * idx)
+
+  X_new <- matrix(0.5, nrow = 5, ncol = 2)
+  Z_new <- c(0, 1, 0, 1, 0)
+  pi_new <- rep(0.5, 5)
+  unseen_groups <- c(3L, 5L, 9L, 4L, 100L)
+
+  bart_model <- bart(
+    X_train = X,
+    y_train = y,
+    rfx_group_ids_train = group,
+    num_gfr = 2,
+    num_burnin = 0,
+    num_mcmc = 4,
+    general_params = list(random_seed = 1),
+    random_effects_params = list(model_spec = "intercept_only")
+  )
+  bart_map_before <- bart_model$rfx_samples$extract_label_mapping()
+  expect_error(
+    predict(bart_model, X = X_new, rfx_group_ids = unseen_groups, terms = "rfx"),
+    "rfx_group_ids_train"
+  )
+  expect_error(
+    bart_model$rfx_samples$predict(unseen_groups, matrix(1, nrow = 5, ncol = 1))
+  )
+  expect_equal(bart_model$rfx_samples$extract_label_mapping(), bart_map_before)
+
+  bcf_model <- bcf(
+    X_train = X,
+    Z_train = Z,
+    y_train = y,
+    propensity_train = pi_vec,
+    rfx_group_ids_train = group,
+    num_gfr = 2,
+    num_burnin = 0,
+    num_mcmc = 4,
+    general_params = list(random_seed = 1, propensity_covariate = "none"),
+    random_effects_params = list(model_spec = "intercept_only")
+  )
+  bcf_map_before <- bcf_model$rfx_samples$extract_label_mapping()
+  expect_error(
+    predict(
+      bcf_model,
+      X = X_new,
+      Z = Z_new,
+      propensity = pi_new,
+      rfx_group_ids = unseen_groups,
+      terms = "rfx"
+    ),
+    "sampling time"
+  )
+  expect_equal(bcf_model$rfx_samples$extract_label_mapping(), bcf_map_before)
+
+  # Low-level RandomEffectsModel$predict also rejects unseen IDs without mutating tracker
+  rfx_tracker <- createRandomEffectsTracker(group)
+  rfx_model <- createRandomEffectsModel(1, 3)
+  rfx_model$set_working_parameter(1.0)
+  rfx_model$set_group_parameters(matrix(c(-5.0, 0.0, 5.0), nrow = 1))
+  rfx_model$set_working_parameter_cov(matrix(1.0, nrow = 1, ncol = 1))
+  rfx_model$set_group_parameter_cov(matrix(1.0, nrow = 1, ncol = 1))
+  unseen_ds <- createRandomEffectsDataset(unseen_groups, matrix(1.0, nrow = 5, ncol = 1))
+  expect_error(rfx_model$predict(unseen_ds, rfx_tracker))
+})
