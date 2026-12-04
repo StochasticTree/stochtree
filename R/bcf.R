@@ -84,7 +84,7 @@ NULL
 #' May be provided either as a dataframe or a matrix, but the format of `X_test` must be consistent with
 #' that of `X_train`.
 #' @param Z_test (Optional) Test set of (continuous or binary) treatment assignments.
-#' @param propensity_test (Optional) Vector of propensity scores. If not provided, this will be estimated from the data.
+#' @param propensity_test (Optional) Test set vector of propensity scores. Must be provided if `propensity_train` and `X_test` are provided (unless `propensity_covariate` is `'none'`). If `propensity_train` is not provided (and `X_test` and `Z_test` are), this will be estimated from the data.
 #' @param rfx_group_ids_test (Optional) Test set group labels used for an additive random effects model.
 #' We do not currently support (but plan to in the near future), test set evaluation for group labels
 #' that were not in the training set.
@@ -1087,12 +1087,19 @@ bcf <- function(
       }
       rfx_group_ids_test <- as.integer(group_ids_factor_test)
       has_rfx_test <- TRUE
+    } else if (!is.null(X_test)) {
+      stop(
+        "rfx_group_ids_test must be provided when rfx_group_ids_train and X_test are provided"
+      )
     }
   }
 
   # Data consistency checks
   if ((!is.null(X_test)) && (ncol(X_test) != ncol(X_train))) {
     stop("X_train and X_test must have the same number of columns")
+  }
+  if ((!is.null(X_test)) && is.null(Z_test)) {
+    stop("Z_test must be provided when X_test is provided")
   }
   if ((!is.null(Z_test)) && (ncol(Z_test) != ncol(Z_train))) {
     stop("Z_train and Z_test must have the same number of columns")
@@ -1374,7 +1381,7 @@ bcf <- function(
     }
   }
 
-  if (has_test && !is.null(propensity_train)) {
+  if (has_test && propensity_covariate != "none" && !is.null(propensity_train)) {
     if (is.null(propensity_test)) {
       stop(
         "Propensity score must be provided for the test set if provided for the training set"
@@ -1579,6 +1586,9 @@ bcf <- function(
     if (standardize) {
       y_bar_train <- mean_cpp(as.numeric(y_train))
       y_std_train <- sd_cpp(as.numeric(y_train))
+      if (y_std_train == 0) {
+        stop("y_train is constant, so it cannot be standardized")
+      }
     } else {
       y_bar_train <- 0
       y_std_train <- 1
@@ -1642,6 +1652,9 @@ bcf <- function(
       }
     }
     current_sigma2 <- sigma2_init
+    if (!is.finite(current_sigma2) || current_sigma2 <= 0) {
+      stop("global_error_variance must be a positive scalar")
+    }
   }
 
   # Set mu and tau leaf models / dimensions

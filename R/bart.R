@@ -910,12 +910,28 @@ bart <- function(
       }
       rfx_group_ids_test <- as.integer(group_ids_factor_test)
       has_rfx_test <- TRUE
+    } else if (!is.null(X_test)) {
+      stop(
+        "rfx_group_ids_test must be provided when rfx_group_ids_train and X_test are provided"
+      )
     }
   }
 
   # Data consistency checks
   if ((!is.null(X_test)) && (ncol(X_test) != ncol(X_train))) {
     stop("X_train and X_test must have the same number of columns")
+  }
+  if ((!is.null(leaf_basis_test)) && is.null(leaf_basis_train)) {
+    stop("leaf_basis_test provided but leaf_basis_train was not")
+  }
+  if (
+    (!is.null(leaf_basis_train)) &&
+      (!is.null(X_test)) &&
+      is.null(leaf_basis_test)
+  ) {
+    stop(
+      "leaf_basis_test must be provided when leaf_basis_train and X_test are provided"
+    )
   }
   if (
     (!is.null(leaf_basis_test)) &&
@@ -933,6 +949,12 @@ bart <- function(
   }
   if ((!is.null(leaf_basis_test)) && (nrow(leaf_basis_test) != nrow(X_test))) {
     stop("leaf_basis_test and X_test must have the same number of rows")
+  }
+  if (!is.null(dim(y_train))) {
+    y_train <- as.matrix(y_train)
+    if (ncol(y_train) != 1) {
+      stop("y_train must be a numeric vector or a one-column matrix")
+    }
   }
   if (nrow(X_train) != length(y_train)) {
     stop("X_train and y_train must have the same number of observations")
@@ -1221,6 +1243,9 @@ bart <- function(
     if (standardize) {
       y_bar_train <- mean_cpp(as.numeric(y_train))
       y_std_train <- sd_cpp(as.numeric(y_train))
+      if (y_std_train == 0) {
+        stop("y_train is constant, so it cannot be standardized")
+      }
     } else {
       y_bar_train <- 0
       y_std_train <- 1
@@ -1283,6 +1308,9 @@ bart <- function(
       }
     }
     current_sigma2 <- sigma2_init
+    if (!is.finite(current_sigma2) || current_sigma2 <= 0) {
+      stop("global_error_variance must be a positive scalar")
+    }
   }
 
   # Determine leaf model type

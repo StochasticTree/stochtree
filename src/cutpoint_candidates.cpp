@@ -49,18 +49,17 @@ void FeatureCutpointGrid::CalculateStridesOrderedCategorical(Eigen::MatrixXd& co
     node_stride_begin_.push_back(node_begin);
     node_stride_length_.push_back(1);
     single_value = covariates(feature_node_sort_tracker->SortIndex(node_begin, feature_index), feature_index);
-    cutpoint_values_.push_back(static_cast<std::uint32_t>(single_value));
+    cutpoint_values_.push_back(single_value);
     return;
   }
 
   // Edge case 2: single category
-  std::uint32_t first_val = static_cast<std::uint32_t>(covariates(feature_node_sort_tracker->SortIndex(node_begin, feature_index), feature_index));
-  std::uint32_t last_val = static_cast<std::uint32_t>(covariates(feature_node_sort_tracker->SortIndex(node_end - 1, feature_index), feature_index));
-  if (last_val == first_val) {
+  double first_val = covariates(feature_node_sort_tracker->SortIndex(node_begin, feature_index), feature_index);
+  double last_val = covariates(feature_node_sort_tracker->SortIndex(node_end - 1, feature_index), feature_index);
+  if (std::fabs(last_val - first_val) <= StochTree::kEpsilon) {
     node_stride_begin_.push_back(node_begin);
     node_stride_length_.push_back(node_size);
-    single_value = covariates(feature_node_sort_tracker->SortIndex(node_begin, feature_index), feature_index);
-    cutpoint_values_.push_back(static_cast<std::uint32_t>(single_value));
+    cutpoint_values_.push_back(first_val);
     return;
   }
   
@@ -113,18 +112,17 @@ void FeatureCutpointGrid::CalculateStridesUnorderedCategorical(Eigen::MatrixXd& 
     node_stride_begin_.push_back(node_begin);
     node_stride_length_.push_back(1);
     single_value = covariates(feature_node_sort_tracker->SortIndex(node_begin, feature_index), feature_index);
-    cutpoint_values_.push_back(static_cast<std::uint32_t>(single_value));
+    cutpoint_values_.push_back(single_value);
     return;
   }
 
   // Edge case 2: single category
-  std::uint32_t first_val = static_cast<std::uint32_t>(covariates(feature_node_sort_tracker->SortIndex(node_begin, feature_index), feature_index));
-  std::uint32_t last_val = static_cast<std::uint32_t>(covariates(feature_node_sort_tracker->SortIndex(node_end - 1, feature_index), feature_index));
-  if (last_val == first_val) {
+  double first_val = covariates(feature_node_sort_tracker->SortIndex(node_begin, feature_index), feature_index);
+  double last_val = covariates(feature_node_sort_tracker->SortIndex(node_end - 1, feature_index), feature_index);
+  if (std::fabs(last_val - first_val) <= StochTree::kEpsilon) {
     node_stride_begin_.push_back(node_begin);
     node_stride_length_.push_back(node_size);
-    single_value = covariates(feature_node_sort_tracker->SortIndex(node_begin, feature_index), feature_index);
-    cutpoint_values_.push_back(static_cast<std::uint32_t>(single_value));
+    cutpoint_values_.push_back(first_val);
     return;
   }
   

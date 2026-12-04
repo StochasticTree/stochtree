@@ -134,3 +134,62 @@ TEST(CutpointGrid, NumericFeaturesTiesAtBinBoundaries) {
     EXPECT_DOUBLE_EQ(grid_ints.CutpointValue(k, 0), static_cast<double>(k));
   }
 }
+
+TEST(CutpointGrid, OrderedCategoricalNonIntegerAndNegativeValues) {
+  std::vector<StochTree::FeatureType> feature_types{
+      StochTree::FeatureType::kOrderedCategorical,
+      StochTree::FeatureType::kOrderedCategorical,
+      StochTree::FeatureType::kOrderedCategorical};
+
+  // Row-major 6 x 3 matrix:
+  // col 0: {-0.5, 0.5} (centered dummy sharing truncated int 0)
+  // col 1: {0.2, 0.7}  (fractional values sharing integer part 0)
+  // col 2: {-2.5, -1.5} (negative values < -1.0)
+  std::vector<double> cov{
+      -0.5, 0.2, -2.5,
+      -0.5, 0.2, -2.5,
+      -0.5, 0.2, -2.5,
+       0.5, 0.7, -1.5,
+       0.5, 0.7, -1.5,
+       0.5, 0.7, -1.5};
+  std::vector<double> resid(6, 0.0);
+  StochTree::ForestDataset dataset;
+  dataset.AddCovariates(cov.data(), 6, 3, true);
+  StochTree::ColumnVector residual(resid.data(), 6);
+  StochTree::FeaturePresortRootContainer presort(dataset.GetCovariates(), feature_types);
+  StochTree::SortedNodeSampleTracker tracker(&presort, dataset.GetCovariates(), feature_types);
+
+  StochTree::CutpointGridContainer grid(dataset.GetCovariates(), residual.GetData(), 10);
+  for (int j = 0; j < 3; j++) {
+    grid.CalculateStrides(dataset.GetCovariates(), residual.GetData(), &tracker, 0, 0, 6, j, feature_types);
+  }
+
+  ASSERT_EQ(grid.NumCutpoints(0), 2);
+  EXPECT_EQ(grid.BinLength(0, 0), 3);
+  EXPECT_EQ(grid.BinLength(1, 0), 3);
+  EXPECT_DOUBLE_EQ(grid.CutpointValue(0, 0), -0.5);
+  EXPECT_DOUBLE_EQ(grid.CutpointValue(1, 0), 0.5);
+
+  ASSERT_EQ(grid.NumCutpoints(1), 2);
+  EXPECT_EQ(grid.BinLength(0, 1), 3);
+  EXPECT_EQ(grid.BinLength(1, 1), 3);
+  EXPECT_DOUBLE_EQ(grid.CutpointValue(0, 1), 0.2);
+  EXPECT_DOUBLE_EQ(grid.CutpointValue(1, 1), 0.7);
+
+  ASSERT_EQ(grid.NumCutpoints(2), 2);
+  EXPECT_EQ(grid.BinLength(0, 2), 3);
+  EXPECT_EQ(grid.BinLength(1, 2), 3);
+  EXPECT_DOUBLE_EQ(grid.CutpointValue(0, 2), -2.5);
+  EXPECT_DOUBLE_EQ(grid.CutpointValue(1, 2), -1.5);
+
+  // Single-category and single-observation sub-slices preserve exact double values
+  grid.CalculateStrides(dataset.GetCovariates(), residual.GetData(), &tracker, 0, 0, 3, 2, feature_types);
+  ASSERT_EQ(grid.NumCutpoints(2), 1);
+  EXPECT_EQ(grid.BinLength(0, 2), 3);
+  EXPECT_DOUBLE_EQ(grid.CutpointValue(0, 2), -2.5);
+
+  grid.CalculateStrides(dataset.GetCovariates(), residual.GetData(), &tracker, 0, 0, 1, 0, feature_types);
+  ASSERT_EQ(grid.NumCutpoints(0), 1);
+  EXPECT_EQ(grid.BinLength(0, 0), 1);
+  EXPECT_DOUBLE_EQ(grid.CutpointValue(0, 0), -0.5);
+}

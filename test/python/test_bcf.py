@@ -1676,3 +1676,148 @@ class TestBCFBooleanTreatment:
         assert mu_draws[0, 0] > 2.0 and mu_draws[1, 0] > 2.0 and mu_draws[2, 0] > 2.0
         assert tau_draws[0, -1] < 0.05 and tau_draws[1, -1] < 0.05
         assert tau_draws[0, 0] > 2.0 and tau_draws[1, 0] > 2.0 and tau_draws[2, 0] > 2.0
+
+    def test_bcf_preprocessing_and_validation(self):
+        import warnings
+        import pandas as pd
+
+        rng = np.random.default_rng(461)
+        n = 100
+        idx = np.arange(n)
+        x = rng.uniform(size=n)
+        Z = (idx % 2).astype(float)
+        pi = np.full(n, 0.5)
+        colors = np.array(["blue", "green", "red"])[idx % 3]
+        y = x + (colors == "red") + 1.5 * Z + 0.05 * rng.standard_normal(n)
+
+        # 1. String (str & object) and 1-level categorical DataFrames
+        df_cat = pd.DataFrame({"x": x, "color": pd.Categorical(colors)})
+        m_cat = BCFModel()
+        m_cat.sample(
+            X_train=df_cat,
+            Z_train=Z,
+            y_train=y,
+            propensity_train=pi,
+            num_gfr=3,
+            num_burnin=0,
+            num_mcmc=5,
+            general_params={"random_seed": 5},
+            prognostic_forest_params={"num_trees": 10},
+            treatment_effect_forest_params={"num_trees": 5},
+        )
+        for dtype in ("str", "object"):
+            df_s = pd.DataFrame({"x": x, "color": pd.Series(colors, dtype=dtype)})
+            m_s = BCFModel()
+            m_s.sample(
+                X_train=df_s,
+                Z_train=Z,
+                y_train=y,
+                propensity_train=pi,
+                num_gfr=3,
+                num_burnin=0,
+                num_mcmc=5,
+                general_params={"random_seed": 5},
+                prognostic_forest_params={"num_trees": 10},
+                treatment_effect_forest_params={"num_trees": 5},
+            )
+            np.testing.assert_allclose(
+                m_s.tau_hat_train, m_cat.tau_hat_train, rtol=0, atol=1e-12
+            )
+            with pytest.raises(ValueError, match="fit on a dataframe"):
+                m_s.predict(X=np.column_stack([x, idx % 3]), Z=Z, propensity=pi)
+
+        df_one = pd.DataFrame({"x": x, "only": pd.Categorical(["same"] * n)})
+        m_one = BCFModel()
+        m_one.sample(
+            X_train=df_one,
+            Z_train=Z,
+            y_train=y,
+            propensity_train=pi,
+            num_gfr=3,
+            num_burnin=0,
+            num_mcmc=5,
+            general_params={"random_seed": 6},
+            prognostic_forest_params={"num_trees": 10},
+            treatment_effect_forest_params={"num_trees": 5},
+        )
+        assert np.all(np.isfinite(m_one.y_hat_train))
+
+        # 2. Two-valued non-integer/negative covariates in GFR
+        X_bin = np.column_stack([
+            np.where(idx < n // 2, 0.2, 0.7),
+            np.where((idx // 2) % 2 == 0, -1.6, 0.6),
+        ])
+        tau_true = np.where(X_bin[:, 0] > 0.5, 2.0, -2.0)
+        y_bin = 1.5 * (X_bin[:, 1] > 0.0) + tau_true * Z + 0.02 * np.sin(idx.astype(float))
+        m_bin = BCFModel()
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            m_bin.sample(
+                X_train=X_bin,
+                Z_train=Z,
+                y_train=y_bin,
+                propensity_train=pi,
+                num_gfr=10,
+                num_burnin=0,
+                num_mcmc=0,
+                general_params={"random_seed": 9, "propensity_covariate": "none"},
+                prognostic_forest_params={"num_trees": 20},
+                treatment_effect_forest_params={"num_trees": 20},
+            )
+        assert m_bin.tau_hat_train[X_bin[:, 0] > 0.5, -1].mean() > 1.2
+        assert m_bin.tau_hat_train[X_bin[:, 0] < 0.5, -1].mean() < -1.2
+
+        # 3. Upfront validation errors (with is_sampled() == False)
+        X_num = np.column_stack([x, (idx % 3).astype(float)])
+        with pytest.raises(ValueError, match="y_train must be a 1-dimensional"):
+            BCFModel().sample(X_train=X_num, Z_train=Z, y_train=np.column_stack([y, y]))
+        with pytest.raises(ValueError, match="y_train is constant"):
+            BCFModel().sample(X_train=X_num, Z_train=Z, y_train=np.ones(n))
+
+        m_no_z = BCFModel()
+        with pytest.raises(ValueError, match="Z_test must be provided"):
+            m_no_z.sample(X_train=X_num, Z_train=Z, y_train=y, X_test=X_num[:10])
+        assert not m_no_z.is_sampled()
+
+        m_no_rfx = BCFModel()
+        with pytest.raises(ValueError, match="rfx_group_ids_test must be provided"):
+            m_no_rfx.sample(
+                X_train=X_num,
+                Z_train=Z,
+                y_train=y,
+                X_test=X_num[:10],
+                Z_test=Z[:10],
+                rfx_group_ids_train=idx % 3,
+                random_effects_params={"model_spec": "intercept_only"},
+            )
+        assert not m_no_rfx.is_sampled()
+
+        m_no_pi = BCFModel()
+        with pytest.raises(ValueError, match="propensity_test must be provided"):
+            m_no_pi.sample(
+                X_train=X_num,
+                Z_train=Z,
+                y_train=y,
+                propensity_train=pi,
+                X_test=X_num[:10],
+                Z_test=Z[:10],
+            )
+        assert not m_no_pi.is_sampled()
+
+        # When propensity_covariate == 'none', propensity_test is not required
+        m_pi_none = BCFModel()
+        m_pi_none.sample(
+            X_train=X_num,
+            Z_train=Z,
+            y_train=y,
+            propensity_train=pi,
+            X_test=X_num[:10],
+            Z_test=Z[:10],
+            num_gfr=2,
+            num_burnin=0,
+            num_mcmc=2,
+            general_params={"propensity_covariate": "none"},
+            prognostic_forest_params={"num_trees": 5},
+            treatment_effect_forest_params={"num_trees": 5},
+        )
+        assert m_pi_none.is_sampled()

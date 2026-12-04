@@ -1795,3 +1795,120 @@ test_that("BART previous_model_json ignores default num_gfr and supports multi-c
   expect_false(isTRUE(all.equal(continued$y_hat_train[, 1:10], fresh$y_hat_train)))
   expect_lt(sqrt(mean((rowMeans(continued$y_hat_train) - f)^2)), 0.30)
 })
+
+test_that("BART handles logical/1-level categorical columns, non-integer 2-valued GFR covariates, and input checks", {
+  skip_on_cran()
+
+  set.seed(461)
+  n <- 100
+  idx <- seq_len(n)
+  df <- data.frame(
+    x = runif(n),
+    flag = (idx %% 2 == 0),
+    const_fac = factor(rep("only", n)),
+    const_chr = rep("same", n),
+    stringsAsFactors = FALSE
+  )
+  y <- 2 * df$x + 1.5 * as.numeric(df$flag) + rnorm(n, sd = 0.05)
+
+  m_df <- bart(
+    X_train = df,
+    y_train = y,
+    num_gfr = 3,
+    num_burnin = 0,
+    num_mcmc = 10,
+    general_params = list(random_seed = 7),
+    mean_forest_params = list(num_trees = 15)
+  )
+  expect_true(all(is.finite(m_df$y_hat_train)))
+  m_df_rt <- createBARTModelFromJsonString(saveBARTModelToJsonString(m_df))
+  expect_equal(
+    predict(m_df_rt, X = df, terms = "y_hat", type = "mean"),
+    predict(m_df, X = df, terms = "y_hat", type = "mean"),
+    tolerance = 1e-10
+  )
+
+  # Two-valued non-integer / negative ordered-categorical covariates in GFR
+  df_bin <- data.frame(
+    x1 = ifelse(idx %% 2 == 0, 0.2, 0.7),
+    x2 = ifelse(idx <= n / 2, -1.6, 0.6)
+  )
+  f_bin <- 3.0 * (df_bin$x1 > 0.5) - 2.0 * (df_bin$x2 > 0.0)
+  y_bin <- f_bin + 0.02 * sin(idx)
+  # Pass feature_types = c(1, 1) via low-level GFR or test binary ordered categorical directly
+  prep_bin <- list(
+    X = as.matrix(df_bin),
+    f = f_bin
+  )
+  ds_bin <- createForestDataset(prep_bin$X)
+  out_bin <- createOutcome(y_bin)
+  rng_bin <- createCppRNG(19)
+  gcfg_bin <- createGlobalModelConfig(global_error_variance = 0.01)
+  fcfg_bin <- createForestModelConfig(
+    feature_types = c(1L, 1L),
+    num_trees = 20,
+    num_features = 2,
+    num_observations = n,
+    variable_weights = c(0.5, 0.5),
+    leaf_dimension = 1,
+    leaf_model_type = 0,
+    leaf_model_scale = as.matrix(0.5)
+  )
+  fm_bin <- createForestModel(ds_bin, fcfg_bin, gcfg_bin)
+  fs_bin <- createForestSamples(20, 1, TRUE, FALSE)
+  af_bin <- createForest(20, 1, TRUE, FALSE)
+  af_bin$set_root_leaves(0.0)
+  for (iter in seq_len(8)) {
+    fm_bin$sample_one_iteration(
+      forest_dataset = ds_bin,
+      residual = out_bin,
+      forest_samples = fs_bin,
+      active_forest = af_bin,
+      rng = rng_bin,
+      forest_model_config = fcfg_bin,
+      global_model_config = gcfg_bin,
+      keep_forest = TRUE,
+      gfr = TRUE,
+      num_threads = 1
+    )
+  }
+  preds_bin <- fs_bin$predict(ds_bin)
+  expect_lt(sqrt(mean((preds_bin[, 8] - f_bin)^2)), 0.2)
+
+  # Validation checks
+  X_mat <- cbind(df$x, as.numeric(df$flag))
+  expect_error(
+    bart(X_train = X_mat, y_train = cbind(y[1:(n / 2)], y[1:(n / 2)])),
+    "one-column matrix"
+  )
+  expect_error(
+    bart(X_train = X_mat, y_train = rep(3.0, n)),
+    "y_train is constant"
+  )
+  expect_error(
+    bart(
+      X_train = X_mat,
+      y_train = rep(3.0, n),
+      general_params = list(standardize = FALSE)
+    ),
+    "positive scalar"
+  )
+  expect_error(
+    bart(
+      X_train = X_mat,
+      y_train = y,
+      X_test = X_mat[1:10, ],
+      rfx_group_ids_train = rep(1:4, length.out = n)
+    ),
+    "rfx_group_ids_test must be provided"
+  )
+  expect_error(
+    bart(
+      X_train = X_mat,
+      y_train = y,
+      leaf_basis_train = matrix(1, nrow = n, ncol = 1),
+      X_test = X_mat[1:10, ]
+    ),
+    "leaf_basis_test must be provided"
+  )
+})

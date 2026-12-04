@@ -218,6 +218,13 @@ preprocessTrainMatrix <- function(input_matrix) {
   if (!is.matrix(input_matrix)) {
     stop("covariates provided must be a matrix")
   }
+  is_logical_mat <- is.logical(input_matrix)
+  if (is_logical_mat) {
+    storage.mode(input_matrix) <- "double"
+  }
+  if (!is.numeric(input_matrix)) {
+    stop("covariates provided as a matrix must be numeric or logical")
+  }
 
   # Unpack metadata (assuming all variables are numeric). Use colnames(), not
   # names(): names<- on a matrix sets per-element names over all n*ncol cells
@@ -229,7 +236,7 @@ preprocessTrainMatrix <- function(input_matrix) {
   num_unordered_cat_vars <- 0
   num_numeric_vars <- ncol(input_matrix)
   numeric_vars <- colnames(input_matrix)
-  feature_types <- rep(0, ncol(input_matrix))
+  feature_types <- rep(ifelse(is_logical_mat, 1L, 0L), ncol(input_matrix))
 
   # Unpack data
   X <- input_matrix
@@ -269,6 +276,12 @@ preprocessPredictionMatrix <- function(input_matrix, metadata) {
   # Input checks
   if (!is.matrix(input_matrix)) {
     stop("covariates provided must be a matrix")
+  }
+  if (is.logical(input_matrix)) {
+    storage.mode(input_matrix) <- "double"
+  }
+  if (!is.numeric(input_matrix)) {
+    stop("covariates provided as a matrix must be numeric or logical")
   }
   if (!(ncol(input_matrix) == metadata$num_numeric_vars)) {
     stop(
@@ -339,15 +352,29 @@ preprocessTrainDataFrame <- function(input_df) {
   feature_types <- integer(0)
   original_var_indices <- integer(0)
 
-  # First, extract the numeric covariates
+  # First, extract the numeric (and logical) covariates
   if (num_numeric_vars > 0) {
     Xnum <- double(0)
+    num_feature_types <- integer(0)
     for (i in 1:ncol(numeric_df)) {
-      stopifnot(is.numeric(numeric_df[, i]))
-      Xnum <- cbind(Xnum, numeric_df[, i])
+      col <- numeric_df[, i]
+      if (!(is.numeric(col) || is.logical(col))) {
+        stop(paste0(
+          "Column '",
+          names(numeric_df)[i],
+          "' has unsupported type '",
+          paste(class(col), collapse = "/"),
+          "'. Columns must be numeric, logical, character, or factor."
+        ))
+      }
+      Xnum <- cbind(Xnum, as.numeric(col))
+      num_feature_types <- c(
+        num_feature_types,
+        ifelse(is.logical(col), 1L, 0L)
+      )
     }
     X <- cbind(X, unname(Xnum))
-    feature_types <- c(feature_types, rep(0, ncol(Xnum)))
+    feature_types <- c(feature_types, num_feature_types)
     original_var_indices <- c(original_var_indices, numeric_var_inds)
   }
 
@@ -454,12 +481,21 @@ preprocessPredictionDataFrame <- function(input_df, metadata) {
   # Empty outputs
   X <- double(0)
 
-  # First, extract the numeric covariates
+  # First, extract the numeric (and logical) covariates
   if (num_numeric_vars > 0) {
     Xnum <- double(0)
     for (i in 1:ncol(numeric_df)) {
-      stopifnot(is.numeric(numeric_df[, i]))
-      Xnum <- cbind(Xnum, numeric_df[, i])
+      col <- numeric_df[, i]
+      if (!(is.numeric(col) || is.logical(col))) {
+        stop(paste0(
+          "Column '",
+          names(numeric_df)[i],
+          "' has unsupported type '",
+          paste(class(col), collapse = "/"),
+          "'. Columns must be numeric, logical, character, or factor."
+        ))
+      }
+      Xnum <- cbind(Xnum, as.numeric(col))
     }
     X <- cbind(X, unname(Xnum))
   }
@@ -729,15 +765,29 @@ createForestCovariates <- function(
   ordered_unique_levels <- list()
   feature_types <- integer(0)
 
-  # First, extract the numeric covariates
+  # First, extract the numeric (and logical) covariates
   if (num_numeric_vars > 0) {
     Xnum <- double(0)
+    num_feature_types <- integer(0)
     for (i in 1:ncol(numeric_df)) {
-      stopifnot(is.numeric(numeric_df[, i]))
-      Xnum <- cbind(Xnum, numeric_df[, i])
+      col <- numeric_df[, i]
+      if (!(is.numeric(col) || is.logical(col))) {
+        stop(paste0(
+          "Column '",
+          names(numeric_df)[i],
+          "' has unsupported type '",
+          paste(class(col), collapse = "/"),
+          "'. Columns must be numeric, logical, character, or factor."
+        ))
+      }
+      Xnum <- cbind(Xnum, as.numeric(col))
+      num_feature_types <- c(
+        num_feature_types,
+        ifelse(is.logical(col), 1L, 0L)
+      )
     }
     X <- cbind(X, unname(Xnum))
-    feature_types <- c(feature_types, rep(0, ncol(Xnum)))
+    feature_types <- c(feature_types, num_feature_types)
   }
 
   # Next, run some simple preprocessing on the ordered categorical covariates
@@ -842,12 +892,21 @@ createForestCovariatesFromMetadata <- function(input_data, metadata) {
   # Empty outputs
   X <- double(0)
 
-  # First, extract the numeric covariates
+  # First, extract the numeric (and logical) covariates
   if (num_numeric_vars > 0) {
     Xnum <- double(0)
     for (i in 1:ncol(numeric_df)) {
-      stopifnot(is.numeric(numeric_df[, i]))
-      Xnum <- cbind(Xnum, numeric_df[, i])
+      col <- numeric_df[, i]
+      if (!(is.numeric(col) || is.logical(col))) {
+        stop(paste0(
+          "Column '",
+          names(numeric_df)[i],
+          "' has unsupported type '",
+          paste(class(col), collapse = "/"),
+          "'. Columns must be numeric, logical, character, or factor."
+        ))
+      }
+      Xnum <- cbind(Xnum, as.numeric(col))
     }
     X <- cbind(X, unname(Xnum))
   }
@@ -910,7 +969,21 @@ oneHotInitializeAndEncode <- function(x_input) {
   }
   x_factor <- factor(x_input)
   unique_levels <- levels(x_factor)
-  Xtilde <- cbind(unname(model.matrix(~ 0 + x_factor)), 0)
+  num_unique_levels <- length(unique_levels)
+  if (num_unique_levels == 0) {
+    stop(
+      "Cannot one-hot encode a categorical variable with no observed non-missing levels"
+    )
+  }
+  Xtilde <- matrix(0, nrow = length(x_input), ncol = num_unique_levels + 1)
+  level_idx <- as.integer(x_factor)
+  non_na <- !is.na(level_idx)
+  if (any(non_na)) {
+    Xtilde[cbind(which(non_na), level_idx[non_na])] <- 1
+  }
+  if (!all(non_na)) {
+    Xtilde[!non_na, ] <- NA_real_
+  }
   output <- list(Xtilde = Xtilde, unique_levels = unique_levels)
   return(output)
 }
@@ -942,29 +1015,14 @@ oneHotEncode <- function(x_input, unique_levels) {
   stopifnot((is.null(dim(x_input)) && length(x_input) > 0))
   stopifnot((is.null(dim(unique_levels)) && length(unique_levels) > 0))
   num_unique_levels <- length(unique_levels)
-  in_sample <- x_input %in% unique_levels
-  out_of_sample <- !(x_input %in% unique_levels)
-  has_out_of_sample <- sum(out_of_sample) > 0
-  if (has_out_of_sample) {
-    x_factor_insample <- factor(x_input[in_sample], levels = unique_levels)
-    Xtilde <- matrix(
-      0,
-      nrow = length(x_input),
-      ncol = num_unique_levels + 1
-    )
-    Xtilde_insample <- cbind(
-      unname(model.matrix(~ 0 + x_factor_insample)),
-      0
-    )
-    Xtilde_out_of_sample <- cbind(
-      matrix(0, nrow = sum(out_of_sample), ncol = num_unique_levels),
-      1
-    )
-    Xtilde[in_sample, ] <- Xtilde_insample
-    Xtilde[out_of_sample, ] <- Xtilde_out_of_sample
-  } else {
-    x_factor <- factor(x_input, levels = unique_levels)
-    Xtilde <- cbind(unname(model.matrix(~ 0 + x_factor)), 0)
+  Xtilde <- matrix(0, nrow = length(x_input), ncol = num_unique_levels + 1)
+  col_idx <- match(x_input, unique_levels)
+  in_sample <- !is.na(col_idx)
+  if (any(in_sample)) {
+    Xtilde[cbind(which(in_sample), col_idx[in_sample])] <- 1
+  }
+  if (!all(in_sample)) {
+    Xtilde[!in_sample, num_unique_levels + 1] <- 1
   }
   return(Xtilde)
 }
