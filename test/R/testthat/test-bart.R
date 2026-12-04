@@ -1749,3 +1749,49 @@ test_that("Variance forest weights propagate into BART random effects and preser
   expect_equal(w_after[1:2], c(1.5, 6.0), tolerance = 1e-14)
   expect_true(is.infinite(w_after[3]))
 })
+
+test_that("BART previous_model_json ignores default num_gfr and supports multi-chain warm-start", {
+  skip_on_cran()
+
+  n <- 120
+  idx <- seq_len(n)
+  X <- cbind(sin(idx), cos(idx), idx / n)
+  f <- 3.0 * X[, 3] - 1.5
+  y <- f + 0.1 * sin(11 * idx)
+
+  prev <- bart(
+    X_train = X,
+    y_train = y,
+    num_gfr = 0,
+    num_burnin = 25,
+    num_mcmc = 15,
+    general_params = list(random_seed = 1),
+    mean_forest_params = list(num_trees = 10)
+  )
+  js <- saveBARTModelToJsonString(prev)
+
+  fresh <- bart(
+    X_train = X,
+    y_train = y,
+    num_mcmc = 10,
+    general_params = list(random_seed = 2),
+    mean_forest_params = list(num_trees = 10)
+  )
+
+  expect_warning(
+    continued <- bart(
+      X_train = X,
+      y_train = y,
+      num_mcmc = 10,
+      previous_model_json = js,
+      previous_model_warmstart_sample_num = 15,
+      general_params = list(random_seed = 2, num_chains = 6),
+      mean_forest_params = list(num_trees = 10)
+    ),
+    "num_gfr will be ignored"
+  )
+  expect_equal(continued$model_params$num_gfr, 0)
+  expect_equal(dim(continued$y_hat_train), c(n, 60))
+  expect_false(isTRUE(all.equal(continued$y_hat_train[, 1:10], fresh$y_hat_train)))
+  expect_lt(sqrt(mean((rowMeans(continued$y_hat_train) - f)^2)), 0.30)
+})

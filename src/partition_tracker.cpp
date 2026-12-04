@@ -355,74 +355,80 @@ void FeatureUnsortedPartition::ReconstituteFromTree(Tree& tree, ForestDataset& d
   num_deleted_nodes_ = tree.NumDeletedNodes();
 
   // Resize tracking vectors
-  node_begin_.resize(num_nodes_);
-  node_length_.resize(num_nodes_);
-  parent_nodes_.resize(num_nodes_);
-  left_nodes_.resize(num_nodes_);
-  right_nodes_.resize(num_nodes_);
+  node_begin_.assign(num_nodes_, 0);
+  node_length_.assign(num_nodes_, 0);
+  parent_nodes_.assign(num_nodes_, StochTree::Tree::kInvalidNodeId);
+  left_nodes_.assign(num_nodes_, StochTree::Tree::kInvalidNodeId);
+  right_nodes_.assign(num_nodes_, StochTree::Tree::kInvalidNodeId);
+
+  // Record deleted nodes and build parents-first traversal order from root 0
+  // (Tree::AllocNode reuses deleted node IDs, so a child can have a smaller ID than its parent)
+  for (int i = 0; i < num_nodes_; i++) {
+    if (tree.IsDeleted(i)) {
+      deleted_nodes_.push_back(i);
+    }
+  }
+  std::vector<int> node_order = {0};
+  for (size_t k = 0; k < node_order.size(); k++) {
+    int nid = node_order[k];
+    if (!tree.IsLeaf(nid)) {
+      node_order.push_back(tree.LeftChild(nid));
+      node_order.push_back(tree.RightChild(nid));
+    }
+  }
 
   // Unpack tree's splits into this data structure
-  bool is_deleted;
   TreeNodeType node_type;
   data_size_t node_start_idx;
   data_size_t num_node_elements;
   data_size_t num_true, num_false;
   TreeSplit split_rule;
   int split_index;
-  for (int i = 0; i < num_nodes_; i++) {
-    is_deleted = tree.IsDeleted(i);
-    if (is_deleted) {
-      deleted_nodes_.push_back(i);
+  node_begin_[0] = 0;
+  node_length_[0] = n;
+  for (int i : node_order) {
+    node_start_idx = node_begin_[i];
+    num_node_elements = node_length_[i];
+    // Tree node info
+    parent_nodes_[i] = tree.Parent(i);
+    node_type = tree.NodeType(i);
+    left_nodes_[i] = tree.LeftChild(i);
+    right_nodes_[i] = tree.RightChild(i);
+    // Only update indices_, node_begin_ and node_length_ if a split is to be added
+    if (node_type == TreeNodeType::kNumericalSplitNode) {
+      // Extract split rule
+      split_rule = TreeSplit(tree.Threshold(i));
+      split_index = tree.SplitIndex(i);
+    } else if (node_type == TreeNodeType::kCategoricalSplitNode) {
+      std::vector<uint32_t> categories = tree.CategoryList(i);
+      split_rule = TreeSplit(categories);
+      split_index = tree.SplitIndex(i);
     } else {
-      // Node beginning and length in indices_
-      if (i == 0) {
-        node_start_idx = 0;
-        num_node_elements = n;
-      } else {
-        node_start_idx = node_begin_[i];
-        num_node_elements = node_length_[i];
-      }
-      // Tree node info
-      parent_nodes_[i] = tree.Parent(i);
-      node_type = tree.NodeType(i);
-      left_nodes_[i] = tree.LeftChild(i);
-      right_nodes_[i] = tree.RightChild(i);
-      // Only update indices_, node_begin_ and node_length_ if a split is to be added
-      if (node_type == TreeNodeType::kNumericalSplitNode) {
-        // Extract split rule
-        split_rule = TreeSplit(tree.Threshold(i));
-        split_index = tree.SplitIndex(i);
-      } else if (node_type == TreeNodeType::kCategoricalSplitNode) {
-        std::vector<uint32_t> categories = tree.CategoryList(i);
-        split_rule = TreeSplit(categories);
-        split_index = tree.SplitIndex(i);
-      } else {
-        continue;
-      }
-      // Partition the node indices
-      auto node_begin = (indices_.begin() + node_begin_[i]);
-      auto node_end = (indices_.begin() + node_begin_[i] + node_length_[i]);
-      auto right_node_begin = std::stable_partition(node_begin, node_end, [&](int row) { return split_rule.SplitTrue(covariates(row, split_index)); });
-
-      // Determine the number of true and false elements
-      node_begin = (indices_.begin() + node_begin_[i]);
-      num_true = std::distance(node_begin, right_node_begin);
-      num_false = num_node_elements - num_true;
-
-      // Add left node tracking information
-      node_begin_[left_nodes_[i]] = node_start_idx;
-      node_length_[left_nodes_[i]] = num_true;
-      parent_nodes_[left_nodes_[i]] = i;
-      left_nodes_[left_nodes_[i]] = StochTree::Tree::kInvalidNodeId;
-      left_nodes_[right_nodes_[i]] = StochTree::Tree::kInvalidNodeId;
-
-      // Add right node tracking information
-      node_begin_[right_nodes_[i]] = node_start_idx + num_true;
-      node_length_[right_nodes_[i]] = num_false;
-      parent_nodes_[right_nodes_[i]] = i;
-      right_nodes_[left_nodes_[i]] = StochTree::Tree::kInvalidNodeId;
-      right_nodes_[right_nodes_[i]] = StochTree::Tree::kInvalidNodeId;
+      continue;
     }
+    // Partition the node indices
+    auto node_begin = (indices_.begin() + node_begin_[i]);
+    auto node_end = (indices_.begin() + node_begin_[i] + node_length_[i]);
+    auto right_node_begin = std::stable_partition(node_begin, node_end, [&](int row) { return split_rule.SplitTrue(covariates(row, split_index)); });
+
+    // Determine the number of true and false elements
+    node_begin = (indices_.begin() + node_begin_[i]);
+    num_true = std::distance(node_begin, right_node_begin);
+    num_false = num_node_elements - num_true;
+
+    // Add left node tracking information
+    node_begin_[left_nodes_[i]] = node_start_idx;
+    node_length_[left_nodes_[i]] = num_true;
+    parent_nodes_[left_nodes_[i]] = i;
+    left_nodes_[left_nodes_[i]] = StochTree::Tree::kInvalidNodeId;
+    left_nodes_[right_nodes_[i]] = StochTree::Tree::kInvalidNodeId;
+
+    // Add right node tracking information
+    node_begin_[right_nodes_[i]] = node_start_idx + num_true;
+    node_length_[right_nodes_[i]] = num_false;
+    parent_nodes_[right_nodes_[i]] = i;
+    right_nodes_[left_nodes_[i]] = StochTree::Tree::kInvalidNodeId;
+    right_nodes_[right_nodes_[i]] = StochTree::Tree::kInvalidNodeId;
   }
 }
 

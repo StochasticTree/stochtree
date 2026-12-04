@@ -514,7 +514,7 @@ bcf <- function(
   }
 
   # Check if there are enough GFR samples to seed num_chains samplers
-  if (num_gfr > 0) {
+  if (is.null(previous_model_json) && (num_gfr > 0)) {
     if (num_chains > num_gfr) {
       stop(
         "num_chains > num_gfr, meaning we do not have enough GFR samples to seed num_chains distinct MCMC chains"
@@ -531,8 +531,23 @@ bcf <- function(
   has_prev_model <- !is.null(previous_model_json)
   has_prev_model_index <- !is.null(previous_model_warmstart_sample_num)
   if (has_prev_model) {
+    if (num_gfr > 0) {
+      if (num_mcmc == 0) {
+        stop(
+          "A previous model is being used to initialize this sampler, so `num_mcmc` must be greater than zero"
+        )
+      } else {
+        warning(
+          "A previous model is being used to initialize this sampler, so num_gfr will be ignored and the MCMC sampler will be run from the previous samples"
+        )
+        num_gfr <- 0
+      }
+    }
     previous_bcf_model <- createBCFModelFromJsonString(previous_model_json)
     prev_num_samples <- previous_bcf_model$model_params$num_samples
+    if (prev_num_samples < 1) {
+      stop("`previous_model_json` must contain at least one sample")
+    }
     if (!has_prev_model_index) {
       previous_model_warmstart_sample_num <- prev_num_samples
       warning(
@@ -2298,8 +2313,8 @@ bcf <- function(
             sample_counter
           ] <- leaf_scale_tau_double
         }
-        forest_model_config_mu$update_leaf_model_scale(
-          current_leaf_scale_mu
+        forest_model_config_tau$update_leaf_model_scale(
+          current_leaf_scale_tau
         )
       }
 
