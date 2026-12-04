@@ -188,10 +188,10 @@ ForestModelConfig <- R6::R6Class(
       self$num_features_subsample <- num_features_subsample
 
       if (!(as.integer(leaf_model_type) == leaf_model_type)) {
-        stop("`leaf_model_type` must be an integer between 0 and 3")
-        if ((leaf_model_type < 0) | (leaf_model_type > 3)) {
-          stop("`leaf_model_type` must be an integer between 0 and 3")
-        }
+        stop("`leaf_model_type` must be an integer between 0 and 4")
+      }
+      if ((leaf_model_type < 0) | (leaf_model_type > 4)) {
+        stop("`leaf_model_type` must be an integer between 0 and 4")
       }
       self$leaf_model_type <- leaf_model_type
 
@@ -577,23 +577,25 @@ createForestModelConfig <- function(
 ) {
   return(invisible(
     (ForestModelConfig$new(
-      feature_types,
-      sweep_update_indices,
-      num_trees,
-      num_features,
-      num_observations,
-      variable_weights,
-      leaf_dimension,
-      alpha,
-      beta,
-      min_samples_leaf,
-      max_depth,
-      leaf_model_type,
-      leaf_model_scale,
-      variance_forest_shape,
-      variance_forest_scale,
-      cutpoint_grid_size,
-      num_features_subsample
+      feature_types = feature_types,
+      sweep_update_indices = sweep_update_indices,
+      num_trees = num_trees,
+      num_features = num_features,
+      num_observations = num_observations,
+      variable_weights = variable_weights,
+      leaf_dimension = leaf_dimension,
+      alpha = alpha,
+      beta = beta,
+      min_samples_leaf = min_samples_leaf,
+      max_depth = max_depth,
+      leaf_model_type = leaf_model_type,
+      leaf_model_scale = leaf_model_scale,
+      variance_forest_shape = variance_forest_shape,
+      variance_forest_scale = variance_forest_scale,
+      cloglog_forest_shape = cloglog_forest_shape,
+      cloglog_forest_rate = cloglog_forest_rate,
+      cutpoint_grid_size = cutpoint_grid_size,
+      num_features_subsample = num_features_subsample
     ))
   ))
 }

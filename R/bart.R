@@ -419,6 +419,24 @@ bart <- function(
       previous_model_json
     )
     prev_num_samples <- previous_bart_model$model_params$num_samples
+    if (prev_num_samples < 1) {
+      stop("`previous_model_json` must contain at least one sample")
+    }
+    if (
+      link_is_cloglog ||
+        (previous_bart_model$model_params$outcome_model$link == "cloglog")
+    ) {
+      if (
+        (previous_bart_model$model_params$outcome_model$outcome !=
+          outcome_model$outcome) ||
+          (previous_bart_model$model_params$outcome_model$link !=
+            outcome_model$link)
+      ) {
+        stop(
+          "`previous_model_json` outcome model does not match the requested cloglog outcome model"
+        )
+      }
+    }
     if (!has_prev_model_index) {
       previous_model_warmstart_sample_num <- prev_num_samples
       warning(
@@ -473,7 +491,7 @@ bart <- function(
     }
     if (previous_bart_model$model_params$outcome_model$link == "cloglog") {
       previous_cloglog_cutpoint_samples <- previous_bart_model$cloglog_cutpoint_samples
-      previous_cloglog_num_categories <- previous_bart_model$cloglog_num_categories
+      previous_cloglog_num_categories <- previous_bart_model$model_params$cloglog_num_categories
     } else {
       previous_cloglog_cutpoint_samples <- NULL
       previous_cloglog_num_categories <- 0
@@ -862,6 +880,9 @@ bart <- function(
   has_rfx <- FALSE
   has_rfx_test <- FALSE
   if (!is.null(rfx_group_ids_train)) {
+    if (link_is_cloglog) {
+      stop("Random effects with a cloglog link are unsupported")
+    }
     group_ids_factor <- factor(rfx_group_ids_train)
     rfx_group_ids_train <- as.integer(group_ids_factor)
     has_rfx <- TRUE
@@ -1007,17 +1028,34 @@ bart <- function(
   }
 
   # Preliminary runtime checks for cloglog link
-  if (!include_mean_forest) {
-    link_is_cloglog <- FALSE
-    # TODO: think about allowing binary models with cloglog link for homoskedastic RFX-only models?
-  }
   if (link_is_cloglog) {
+    if (!include_mean_forest) {
+      stop("Cloglog link requires a mean forest (num_trees > 0)")
+    }
+    if (has_rfx) {
+      stop("Random effects with a cloglog link are unsupported")
+    }
+    if (any(!is.finite(y_train))) {
+      stop(
+        "You specified a cloglog link, but supplied an outcome containing NA, NaN, or infinite values"
+      )
+    }
     if (!all(as.integer(y_train) == y_train)) {
       stop(
         "You specified a cloglog link, but supplied an outcome with non-integer values. Cloglog is only currently supported for integer outcomes."
       )
     }
-    unique_outcomes <- sort(unique(y_train))
+    unique_outcomes <- sort(unique(as.numeric(y_train)))
+    if (outcome_is_binary && (length(unique_outcomes) != 2)) {
+      stop(
+        "You specified a binary cloglog model, but supplied an outcome that does not have exactly 2 unique values"
+      )
+    }
+    if (outcome_is_ordinal && (length(unique_outcomes) < 2)) {
+      stop(
+        "You specified an ordinal cloglog model, but supplied an outcome with fewer than 2 unique values"
+      )
+    }
     if (!(min(unique_outcomes) %in% c(0, 1))) {
       stop(
         "You specified a cloglog link, but supplied an integer outcome that does not start with 0 or 1. Please remap / shift the outcomes so that the smallest category label is either 0 or 1."
@@ -1139,6 +1177,14 @@ bart <- function(
     # Remap outcomes to start from 0
     resid_train <- as.numeric(y_train - min(unique_outcomes))
     cloglog_num_categories <- max(resid_train) + 1
+    if (
+      has_prev_model &&
+        (previous_cloglog_num_categories != cloglog_num_categories)
+    ) {
+      stop(
+        "`previous_model_json` has a different number of cloglog categories than `y_train`"
+      )
+    }
 
     # Set initial values of root nodes to 0.0 (in linear scale)
     init_val_mean <- 0.0
@@ -1548,7 +1594,7 @@ bart <- function(
 
   # Initialize auxiliary data for cloglog
   if (link_is_cloglog) {
-    ## Allocate auxiliary data
+    ## Allocate auxiliary data (zero-initialized by add_auxiliary_dimension)
     train_size <- nrow(X_train)
     # Latent variable (Z in Alam et al (2025) notation)
     forest_dataset_train$add_auxiliary_dimension(train_size)
@@ -1563,20 +1609,6 @@ bart <- function(
     # even the largest categorical index has a valid value of sum_{j < i} exp(gamma_j)
     forest_dataset_train$add_auxiliary_dimension(cloglog_num_categories)
 
-    ## Set initial values for auxiliary data
-    # Initialize latent variables to zero (slot 0)
-    for (i in 1:train_size) {
-      forest_dataset_train$set_auxiliary_data_value(0, i - 1, 0.0)
-    }
-    # Initialize forest predictions to zero (slot 1)
-    for (i in 1:train_size) {
-      forest_dataset_train$set_auxiliary_data_value(1, i - 1, 0.0)
-    }
-    # Initialize log-scale cutpoints to 0
-    initial_gamma <- rep(0.0, cloglog_num_categories - 1)
-    for (i in seq_along(initial_gamma)) {
-      forest_dataset_train$set_auxiliary_data_value(2, i - 1, initial_gamma[i])
-    }
     # Convert to cumulative exponentiated cutpoints directly in C++
     ordinal_sampler_update_cumsum_exp_cpp(
       ordinal_sampler,
@@ -1650,6 +1682,13 @@ bart <- function(
 
           # Update outcome: center z by y_bar_train before passing to forest
           outcome_train$update_data(resid_train - y_bar_train - outcome_pred)
+        } else if (link_is_cloglog) {
+          ordinal_sampler_update_latent_variables_cpp(
+            ordinal_sampler,
+            forest_dataset_train$data_ptr,
+            outcome_train$data_ptr,
+            rng$rng_ptr
+          )
         }
 
         # Sample mean forest
@@ -1675,24 +1714,6 @@ bart <- function(
 
         # Additional Gibbs updates needed for the cloglog model
         if (link_is_cloglog) {
-          # Update auxiliary data to current forest predictions
-          forest_pred_current <- forest_model_mean$get_cached_forest_predictions()
-          for (i in 1:train_size) {
-            forest_dataset_train$set_auxiliary_data_value(
-              1,
-              i - 1,
-              forest_pred_current[i]
-            )
-          }
-
-          # Sample latent z_i's using truncated exponential
-          ordinal_sampler_update_latent_variables_cpp(
-            ordinal_sampler,
-            forest_dataset_train$data_ptr,
-            outcome_train$data_ptr,
-            rng$rng_ptr
-          )
-
           # Sample gamma parameters (cutpoints)
           ordinal_sampler_update_gamma_params_cpp(
             ordinal_sampler,
@@ -1811,37 +1832,6 @@ bart <- function(
               current_leaf_scale
             )
           }
-          if (link_is_cloglog) {
-            # Restore ordinal labels corrupted by resetForestModel's
-            # residual adjustment (outcome stores category labels, not residuals)
-            outcome_train$update_data(resid_train)
-            # We can reset cutpoints from warm-start since cutpoints are retained
-            current_cutpoints <- cloglog_cutpoint_samples[, forest_ind + 1]
-            for (i in seq_along(current_cutpoints)) {
-              forest_dataset_train$set_auxiliary_data_value(
-                2,
-                i - 1,
-                current_cutpoints[i]
-              )
-            }
-            ordinal_sampler_update_cumsum_exp_cpp(
-              ordinal_sampler,
-              forest_dataset_train$data_ptr
-            )
-            # Re-predict from the reconstituted active forest
-            active_forest_preds <- active_forest_mean$predict(
-              forest_dataset_train
-            )
-            for (i in 1:train_size) {
-              forest_dataset_train$set_auxiliary_data_value(
-                1,
-                i - 1,
-                active_forest_preds[i]
-              )
-              # Latent variables must be reset to 0 and burnt in
-              forest_dataset_train$set_auxiliary_data_value(0, i - 1, 0.0)
-            }
-          }
         }
         if (include_variance_forest) {
           resetActiveForest(
@@ -1878,6 +1868,9 @@ bart <- function(
             current_sigma2
           )
         }
+        if (link_is_cloglog) {
+          current_cutpoints <- cloglog_cutpoint_samples[, forest_ind + 1]
+        }
       } else if (has_prev_model) {
         warmstart_index <- ifelse(
           previous_model_decrement,
@@ -1908,39 +1901,6 @@ bart <- function(
             forest_model_config_mean$update_leaf_model_scale(
               current_leaf_scale
             )
-          }
-          if (link_is_cloglog) {
-            # Restore ordinal labels corrupted by resetForestModel's
-            # residual adjustment (outcome stores category labels, not residuals)
-            outcome_train$update_data(resid_train)
-            # We can reset cutpoints from warm-start since cutpoints are retained
-            current_cutpoints <- previous_cloglog_cutpoint_samples[,
-              warmstart_index
-            ]
-            for (i in seq_along(current_cutpoints)) {
-              forest_dataset_train$set_auxiliary_data_value(
-                2,
-                i - 1,
-                current_cutpoints[i]
-              )
-            }
-            ordinal_sampler_update_cumsum_exp_cpp(
-              ordinal_sampler,
-              forest_dataset_train$data_ptr
-            )
-            # Re-predict from the reconstituted active forest
-            active_forest_preds <- active_forest_mean$predict(
-              forest_dataset_train
-            )
-            for (i in 1:train_size) {
-              forest_dataset_train$set_auxiliary_data_value(
-                1,
-                i - 1,
-                active_forest_preds[i]
-              )
-              # Latent variables must be reset to 0 and burnt in
-              forest_dataset_train$set_auxiliary_data_value(0, i - 1, 0.0)
-            }
           }
         }
         if (include_variance_forest) {
@@ -2003,6 +1963,15 @@ bart <- function(
             )
           }
         }
+        if (link_is_cloglog) {
+          if (!is.null(previous_cloglog_cutpoint_samples)) {
+            current_cutpoints <- previous_cloglog_cutpoint_samples[,
+              warmstart_index
+            ]
+          } else {
+            current_cutpoints <- rep(0.0, cloglog_num_categories - 1)
+          }
+        }
       } else {
         if (include_mean_forest) {
           resetActiveForest(active_forest_mean)
@@ -2020,30 +1989,6 @@ bart <- function(
             current_leaf_scale <- as.matrix(sigma2_leaf_init)
             forest_model_config_mean$update_leaf_model_scale(
               current_leaf_scale
-            )
-          }
-          if (link_is_cloglog) {
-            # Restore ordinal labels corrupted by resetForestModel's
-            # residual adjustment (outcome stores category labels, not residuals)
-            outcome_train$update_data(resid_train)
-            # Reset all cloglog parameters to default values
-            for (i in 1:train_size) {
-              forest_dataset_train$set_auxiliary_data_value(0, i - 1, 0.0)
-              forest_dataset_train$set_auxiliary_data_value(1, i - 1, 0.0)
-            }
-            # Initialize log-scale cutpoints to 0
-            initial_gamma <- rep(0.0, cloglog_num_categories - 1)
-            for (i in seq_along(initial_gamma)) {
-              forest_dataset_train$set_auxiliary_data_value(
-                2,
-                i - 1,
-                initial_gamma[i]
-              )
-            }
-            # Convert to cumulative exponentiated cutpoints directly in C++
-            ordinal_sampler_update_cumsum_exp_cpp(
-              ordinal_sampler,
-              forest_dataset_train$data_ptr
             )
           }
         }
@@ -2082,6 +2027,34 @@ bart <- function(
           global_model_config$update_global_error_variance(
             current_sigma2
           )
+        }
+        if (link_is_cloglog) {
+          current_cutpoints <- rep(0.0, cloglog_num_categories - 1)
+        }
+      }
+      if (link_is_cloglog) {
+        # Restore ordinal labels overwritten by resetForestModel
+        outcome_train$update_data(resid_train)
+        if ((num_gfr > 0) || has_prev_model || (chain_num > 1)) {
+          for (j in seq_along(current_cutpoints)) {
+            forest_dataset_train$set_auxiliary_data_value(
+              2,
+              j - 1,
+              current_cutpoints[j]
+            )
+          }
+          ordinal_sampler_update_cumsum_exp_cpp(
+            ordinal_sampler,
+            forest_dataset_train$data_ptr
+          )
+          cached_forest_preds <- forest_model_mean$get_cached_forest_predictions()
+          for (j in 1:train_size) {
+            forest_dataset_train$set_auxiliary_data_value(
+              1,
+              j - 1,
+              cached_forest_preds[j]
+            )
+          }
         }
       }
       for (i in (num_gfr + 1):num_samples) {
@@ -2197,6 +2170,13 @@ bart <- function(
             outcome_train$update_data(
               resid_train - y_bar_train - outcome_pred
             )
+          } else if (link_is_cloglog) {
+            ordinal_sampler_update_latent_variables_cpp(
+              ordinal_sampler,
+              forest_dataset_train$data_ptr,
+              outcome_train$data_ptr,
+              rng$rng_ptr
+            )
           }
 
           forest_model_mean$sample_one_iteration(
@@ -2221,24 +2201,6 @@ bart <- function(
 
           # Additional Gibbs updates needed for the cloglog model
           if (link_is_cloglog) {
-            # Update auxiliary data to current forest predictions
-            forest_pred_current <- forest_model_mean$get_cached_forest_predictions()
-            for (i in 1:train_size) {
-              forest_dataset_train$set_auxiliary_data_value(
-                1,
-                i - 1,
-                forest_pred_current[i]
-              )
-            }
-
-            # Sample latent z_i's using truncated exponential
-            ordinal_sampler_update_latent_variables_cpp(
-              ordinal_sampler,
-              forest_dataset_train$data_ptr,
-              outcome_train$data_ptr,
-              rng$rng_ptr
-            )
-
             # Sample gamma parameters (cutpoints)
             ordinal_sampler_update_gamma_params_cpp(
               ordinal_sampler,

@@ -992,6 +992,16 @@ class LogLinearVarianceLeafModel {
 };
 
 
+/*! \brief Validate that a raw outcome entry represents an exact integer class label in `[0, K)` */
+static inline unsigned int ValidateCloglogClassLabel(double y_raw, int K) {
+  CHECK(std::isfinite(y_raw));
+  CHECK_GE(y_raw, 0.0);
+  CHECK_LT(y_raw, static_cast<double>(K));
+  int y_signed = static_cast<int>(y_raw);
+  CHECK_EQ(static_cast<double>(y_signed), y_raw);
+  return static_cast<unsigned int>(y_signed);
+}
+
 /*! \brief Sufficient statistic and associated operations for complementary log-log ordinal BART model */
 class CloglogOrdinalSuffStat {
  public:
@@ -1018,26 +1028,34 @@ class CloglogOrdinalSuffStat {
    * \param tree_idx Index of the tree being updated in the course of this sufficient statistic update
    */
   void IncrementSuffStat(ForestDataset& dataset, Eigen::VectorXd& outcome, ForestTracker& tracker, data_size_t row_idx, int tree_idx) {
-    n += 1;
-
-    // Get ordinal outcome value for this observation
-    unsigned int y = static_cast<unsigned int>(outcome(row_idx));
-
-    // Get auxiliary data from tracker (assuming types: 0=latents Z, 1=forest predictions, 2=cutpoints gamma, 3=cumsum exp of gamma)
-    double Z = dataset.GetAuxiliaryDataValue(0, row_idx);  // latent variables Z
-    double lambda_minus = dataset.GetAuxiliaryDataValue(1, row_idx);  // forest predictions excluding current tree
+    CHECK(dataset.HasAuxiliaryDimension(0) && dataset.HasAuxiliaryDimension(1) &&
+          dataset.HasAuxiliaryDimension(2) && dataset.HasAuxiliaryDimension(3));
+    CHECK_GE(row_idx, 0);
+    CHECK_LT(row_idx, outcome.size());
 
     // Get cutpoints gamma and cumulative sum of exp(gamma)
     const std::vector<double>& gamma = dataset.GetAuxiliaryDataVectorConst(2);  // cutpoints gamma
     const std::vector<double>& seg = dataset.GetAuxiliaryDataVectorConst(3);    // cumsum exp of gamma
-    
-    int K = gamma.size() + 1;  // Number of ordinal categories
+    int K = static_cast<int>(gamma.size()) + 1;  // Number of ordinal categories
+    CHECK_GE(K, 2);
+    CHECK_EQ(static_cast<int>(seg.size()), K);
 
-    if (y == K - 1) {
-      other_sum += std::exp(lambda_minus) * seg[y];  // checked and it's correct
+    // Validate and extract ordinal outcome value for this observation
+    unsigned int y = ValidateCloglogClassLabel(outcome(row_idx), K);
+
+    n += 1;
+
+    // Get auxiliary data from tracker (0=latents Z, 1=forest predictions excluding current tree)
+    double Z = dataset.GetAuxiliaryDataValue(0, row_idx);
+    double lambda_minus = dataset.GetAuxiliaryDataValue(1, row_idx);
+    double seg_term = (y > 0 && seg[y] > 0.0) ? (std::exp(lambda_minus) * seg[y]) : 0.0;
+
+    if (y == static_cast<unsigned int>(K - 1)) {
+      other_sum += seg_term;
     } else {
       sum_Y_less_K += 1.0;
-      other_sum += std::exp(lambda_minus) * (Z * std::exp(gamma[y]) + seg[y]); // checked and it's correct
+      double z_term = (Z > 0.0) ? (Z * std::exp(lambda_minus + gamma[y])) : 0.0;
+      other_sum += z_term + seg_term;
     }
   }
 

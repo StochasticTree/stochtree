@@ -533,8 +533,13 @@ void initialize_forest_model_cpp(cpp11::external_pointer<StochTree::ForestDatase
         data->AddVarianceWeights(initial_preds.data(), n);
     } else if (model_type == StochTree::ModelType::kCloglogOrdinal) {
         forest_samples->InitializeRoot(init_val / static_cast<double>(num_trees));
-        UpdateResidualEntireForest(*tracker, *data, *residual, forest_samples->GetEnsemble(0), false, std::minus<double>());
         tracker->UpdatePredictions(forest_samples->GetEnsemble(0), *data);
+        if (data->HasAuxiliaryDimension(1)) {
+            std::vector<double>& slot1 = data->GetAuxiliaryDataVector(1);
+            if (static_cast<int>(slot1.size()) == data->NumObservations()) {
+                std::fill(slot1.begin(), slot1.end(), init_val);
+            }
+        }
     }
 }
 
@@ -859,8 +864,13 @@ void initialize_forest_model_active_forest_cpp(cpp11::external_pointer<StochTree
     } else if (model_type == StochTree::ModelType::kCloglogOrdinal) {
         leaf_init_val = init_val / static_cast<double>(num_trees);
         active_forest->SetLeafValue(leaf_init_val);
-        UpdateResidualEntireForest(*tracker, *data, *residual, active_forest.get(), false, std::minus<double>());
         tracker->UpdatePredictions(active_forest.get(), *data);
+        if (data->HasAuxiliaryDimension(1)) {
+            std::vector<double>& slot1 = data->GetAuxiliaryDataVector(1);
+            if (static_cast<int>(slot1.size()) == data->NumObservations()) {
+                std::fill(slot1.begin(), slot1.end(), init_val);
+            }
+        }
     }
 }
 
