@@ -859,8 +859,14 @@ void initialize_forest_model_active_forest_cpp(cpp11::external_pointer<StochTree
         active_forest->SetLeafValue(leaf_init_val);
         tracker->UpdatePredictions(active_forest.get(), *data);
         int n = data->NumObservations();
-        std::vector<double> initial_preds(n, init_val);
-        data->AddVarianceWeights(initial_preds.data(), n);
+        if (data->HasVarWeights()) {
+            for (int i = 0; i < n; i++) {
+                data->SetVarWeightValue(i, data->VarWeightValue(i) * init_val, false);
+            }
+        } else {
+            std::vector<double> initial_preds(n, init_val);
+            data->AddVarianceWeights(initial_preds.data(), n);
+        }
     } else if (model_type == StochTree::ModelType::kCloglogOrdinal) {
         leaf_init_val = init_val / static_cast<double>(num_trees);
         active_forest->SetLeafValue(leaf_init_val);
