@@ -1582,3 +1582,35 @@ validate_bcf_term <- function(term) {
     )
   }
 }
+
+sampleProbitLatent <- function(y, eta, observation_weights = NULL) {
+  y_vec <- as.numeric(y)
+  eta_vec <- as.numeric(eta)
+  z <- numeric(length(eta_vec))
+  if (!is.null(observation_weights)) {
+    w_pos <- observation_weights > 0
+    y0_mask <- (y_vec == 0) & w_pos
+    y1_mask <- (y_vec == 1) & w_pos
+    mu0 <- eta_vec[y0_mask]
+    mu1 <- eta_vec[y1_mask]
+    sqrt_w0 <- sqrt(observation_weights[y0_mask])
+    sqrt_w1 <- sqrt(observation_weights[y1_mask])
+    log_p0 <- pnorm(-mu0 * sqrt_w0, log.p = TRUE) + log(runif(length(mu0)))
+    log_p1 <- pnorm(mu1 * sqrt_w1, log.p = TRUE) + log(runif(length(mu1)))
+    z[y0_mask] <- mu0 + qnorm(log_p0, log.p = TRUE) / sqrt_w0
+    z[y1_mask] <- mu1 - qnorm(log_p1, log.p = TRUE) / sqrt_w1
+    if (!all(w_pos)) {
+      z[!w_pos] <- eta_vec[!w_pos]
+    }
+  } else {
+    y0_mask <- y_vec == 0
+    y1_mask <- y_vec == 1
+    mu0 <- eta_vec[y0_mask]
+    mu1 <- eta_vec[y1_mask]
+    log_p0 <- pnorm(-mu0, log.p = TRUE) + log(runif(length(mu0)))
+    log_p1 <- pnorm(mu1, log.p = TRUE) + log(runif(length(mu1)))
+    z[y0_mask] <- mu0 + qnorm(log_p0, log.p = TRUE)
+    z[y1_mask] <- mu1 - qnorm(log_p1, log.p = TRUE)
+  }
+  return(z)
+}

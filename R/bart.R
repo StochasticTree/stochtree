@@ -1709,31 +1709,11 @@ bart <- function(
             outcome_pred <- outcome_pred + rfx_pred
           }
           eta_pred <- outcome_pred + y_bar_train
-          .p_min <- .Machine$double.xmin
-          .p_max <- 1.0 - .Machine$double.eps
-          if (!is.null(observation_weights)) {
-            w_pos <- observation_weights > 0
-            y0_mask <- (y_train == 0) & w_pos
-            y1_mask <- (y_train == 1) & w_pos
-            mu0 <- eta_pred[y0_mask]
-            mu1 <- eta_pred[y1_mask]
-            sqrt_w0 <- sqrt(observation_weights[y0_mask])
-            sqrt_w1 <- sqrt(observation_weights[y1_mask])
-            u0 <- pmin(pmax(runif(sum(y0_mask), 0, pmax(pnorm(-mu0 * sqrt_w0), .p_min)), .p_min), .p_max)
-            u1 <- pmin(pmax(runif(sum(y1_mask), pmin(pnorm(-mu1 * sqrt_w1), .p_max), 1), .p_min), .p_max)
-            resid_train[y0_mask] <- mu0 + qnorm(u0) / sqrt_w0
-            resid_train[y1_mask] <- mu1 + qnorm(u1) / sqrt_w1
-            if (!all(w_pos)) {
-              resid_train[!w_pos] <- eta_pred[!w_pos]
-            }
-          } else {
-            mu0 <- eta_pred[y_train == 0]
-            mu1 <- eta_pred[y_train == 1]
-            u0 <- pmin(pmax(runif(sum(y_train == 0), 0, pmax(pnorm(0 - mu0), .p_min)), .p_min), .p_max)
-            u1 <- pmin(pmax(runif(sum(y_train == 1), pmin(pnorm(0 - mu1), .p_max), 1), .p_min), .p_max)
-            resid_train[y_train == 0] <- mu0 + qnorm(u0)
-            resid_train[y_train == 1] <- mu1 + qnorm(u1)
-          }
+          resid_train[] <- sampleProbitLatent(
+            y_train,
+            eta_pred,
+            observation_weights
+          )
 
           # Update outcome: center z by y_bar_train before passing to forest
           outcome_train$update_data(resid_train - y_bar_train - outcome_pred)
@@ -2217,31 +2197,11 @@ bart <- function(
               outcome_pred <- outcome_pred + rfx_pred
             }
             eta_pred <- outcome_pred + y_bar_train
-            .p_min <- .Machine$double.xmin
-            .p_max <- 1.0 - .Machine$double.eps
-            if (!is.null(observation_weights)) {
-              w_pos <- observation_weights > 0
-              y0_mask <- (y_train == 0) & w_pos
-              y1_mask <- (y_train == 1) & w_pos
-              mu0 <- eta_pred[y0_mask]
-              mu1 <- eta_pred[y1_mask]
-              sqrt_w0 <- sqrt(observation_weights[y0_mask])
-              sqrt_w1 <- sqrt(observation_weights[y1_mask])
-              u0 <- pmin(pmax(runif(sum(y0_mask), 0, pmax(pnorm(-mu0 * sqrt_w0), .p_min)), .p_min), .p_max)
-              u1 <- pmin(pmax(runif(sum(y1_mask), pmin(pnorm(-mu1 * sqrt_w1), .p_max), 1), .p_min), .p_max)
-              resid_train[y0_mask] <- mu0 + qnorm(u0) / sqrt_w0
-              resid_train[y1_mask] <- mu1 + qnorm(u1) / sqrt_w1
-              if (!all(w_pos)) {
-                resid_train[!w_pos] <- eta_pred[!w_pos]
-              }
-            } else {
-              mu0 <- eta_pred[y_train == 0]
-              mu1 <- eta_pred[y_train == 1]
-              u0 <- pmin(pmax(runif(sum(y_train == 0), 0, pmax(pnorm(0 - mu0), .p_min)), .p_min), .p_max)
-              u1 <- pmin(pmax(runif(sum(y_train == 1), pmin(pnorm(0 - mu1), .p_max), 1), .p_min), .p_max)
-              resid_train[y_train == 0] <- mu0 + qnorm(u0)
-              resid_train[y_train == 1] <- mu1 + qnorm(u1)
-            }
+            resid_train[] <- sampleProbitLatent(
+              y_train,
+              eta_pred,
+              observation_weights
+            )
 
             # Update outcome: center z by y_bar_train before passing to forest
             outcome_train$update_data(

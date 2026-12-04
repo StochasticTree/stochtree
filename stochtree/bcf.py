@@ -31,6 +31,7 @@ from .utils import (
     _get_stochtree_version,
     _infer_stochtree_version,
     _posterior_predictive_heuristic_multiplier,
+    _sample_probit_latent,
     _standardize_keep_drop_vars,
     _summarize_interval,
 )
@@ -1970,63 +1971,14 @@ class BCFModel:
                         rfx_pred = rfx_model.predict(rfx_dataset_train, rfx_tracker)
                         outcome_pred = outcome_pred + rfx_pred
                     eta_pred = outcome_pred + self.y_bar
-                    _p_min = np.finfo(float).tiny
-                    _p_max = 1.0 - np.finfo(float).eps
-                    if observation_weights is not None:
-                        w_pos = observation_weights_ > 0
-                        y0_mask = (y_train[:, 0] == 0) & w_pos
-                        y1_mask = (y_train[:, 0] == 1) & w_pos
-                        mu0 = eta_pred[y0_mask]
-                        mu1 = eta_pred[y1_mask]
-                        sqrt_w0 = np.sqrt(observation_weights_[y0_mask])
-                        sqrt_w1 = np.sqrt(observation_weights_[y1_mask])
-                        u0 = np.clip(
-                            self.rng.uniform(
-                                low=0.0,
-                                high=np.maximum(norm.cdf(-mu0 * sqrt_w0), _p_min),
-                                size=np.sum(y0_mask),
-                            ),
-                            _p_min,
-                            _p_max,
-                        )
-                        u1 = np.clip(
-                            self.rng.uniform(
-                                low=np.minimum(norm.cdf(-mu1 * sqrt_w1), _p_max),
-                                high=1.0,
-                                size=np.sum(y1_mask),
-                            ),
-                            _p_min,
-                            _p_max,
-                        )
-                        resid_train[y0_mask, 0] = mu0 + norm.ppf(u0) / sqrt_w0
-                        resid_train[y1_mask, 0] = mu1 + norm.ppf(u1) / sqrt_w1
-                        if not np.all(w_pos):
-                            resid_train[~w_pos, 0] = eta_pred[~w_pos]
-                    else:
-                        mu0 = eta_pred[y_train[:, 0] == 0]
-                        mu1 = eta_pred[y_train[:, 0] == 1]
-                        n0 = np.sum(y_train[:, 0] == 0)
-                        n1 = np.sum(y_train[:, 0] == 1)
-                        u0 = np.clip(
-                            self.rng.uniform(
-                                low=0.0,
-                                high=np.maximum(norm.cdf(0 - mu0), _p_min),
-                                size=n0,
-                            ),
-                            _p_min,
-                            _p_max,
-                        )
-                        u1 = np.clip(
-                            self.rng.uniform(
-                                low=np.minimum(norm.cdf(0 - mu1), _p_max),
-                                high=1.0,
-                                size=n1,
-                            ),
-                            _p_min,
-                            _p_max,
-                        )
-                        resid_train[y_train[:, 0] == 0, 0] = mu0 + norm.ppf(u0)
-                        resid_train[y_train[:, 0] == 1, 0] = mu1 + norm.ppf(u1)
+                    resid_train[:, 0] = _sample_probit_latent(
+                        y_train,
+                        eta_pred,
+                        self.rng,
+                        observation_weights_
+                        if observation_weights is not None
+                        else None,
+                    )
 
                     # Update outcome: center z by y_bar before passing to forests
                     new_outcome = (np.squeeze(resid_train) - self.y_bar) - outcome_pred
@@ -2691,63 +2643,14 @@ class BCFModel:
                             outcome_pred = outcome_pred + rfx_pred
                         # Full probit-scale predictor: forests learn z - y_bar, so add y_bar back
                         eta_pred = outcome_pred + self.y_bar
-                        _p_min = np.finfo(float).tiny
-                        _p_max = 1.0 - np.finfo(float).eps
-                        if observation_weights is not None:
-                            w_pos = observation_weights_ > 0
-                            y0_mask = (y_train[:, 0] == 0) & w_pos
-                            y1_mask = (y_train[:, 0] == 1) & w_pos
-                            mu0 = eta_pred[y0_mask]
-                            mu1 = eta_pred[y1_mask]
-                            sqrt_w0 = np.sqrt(observation_weights_[y0_mask])
-                            sqrt_w1 = np.sqrt(observation_weights_[y1_mask])
-                            u0 = np.clip(
-                                self.rng.uniform(
-                                    low=0.0,
-                                    high=np.maximum(norm.cdf(-mu0 * sqrt_w0), _p_min),
-                                    size=np.sum(y0_mask),
-                                ),
-                                _p_min,
-                                _p_max,
-                            )
-                            u1 = np.clip(
-                                self.rng.uniform(
-                                    low=np.minimum(norm.cdf(-mu1 * sqrt_w1), _p_max),
-                                    high=1.0,
-                                    size=np.sum(y1_mask),
-                                ),
-                                _p_min,
-                                _p_max,
-                            )
-                            resid_train[y0_mask, 0] = mu0 + norm.ppf(u0) / sqrt_w0
-                            resid_train[y1_mask, 0] = mu1 + norm.ppf(u1) / sqrt_w1
-                            if not np.all(w_pos):
-                                resid_train[~w_pos, 0] = eta_pred[~w_pos]
-                        else:
-                            mu0 = eta_pred[y_train[:, 0] == 0]
-                            mu1 = eta_pred[y_train[:, 0] == 1]
-                            n0 = np.sum(y_train[:, 0] == 0)
-                            n1 = np.sum(y_train[:, 0] == 1)
-                            u0 = np.clip(
-                                self.rng.uniform(
-                                    low=0.0,
-                                    high=np.maximum(norm.cdf(0 - mu0), _p_min),
-                                    size=n0,
-                                ),
-                                _p_min,
-                                _p_max,
-                            )
-                            u1 = np.clip(
-                                self.rng.uniform(
-                                    low=np.minimum(norm.cdf(0 - mu1), _p_max),
-                                    high=1.0,
-                                    size=n1,
-                                ),
-                                _p_min,
-                                _p_max,
-                            )
-                            resid_train[y_train[:, 0] == 0, 0] = mu0 + norm.ppf(u0)
-                            resid_train[y_train[:, 0] == 1, 0] = mu1 + norm.ppf(u1)
+                        resid_train[:, 0] = _sample_probit_latent(
+                            y_train,
+                            eta_pred,
+                            self.rng,
+                            observation_weights_
+                            if observation_weights is not None
+                            else None,
+                        )
 
                         # Update outcome: center z by y_bar before passing to forests
                         new_outcome = (

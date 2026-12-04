@@ -2660,7 +2660,19 @@ class TestBARTCloglog:
             m_legacy.from_json(json.dumps(raw))
             assert m_legacy.cloglog_min_label == (1 if outcome_type == "ordinal" else 0)
 
-        # 2. Extreme probit linear predictors (|eta| > 8.3) stay finite without OverflowError
+        # 2. Extreme probit linear predictors (|eta| >> 8.3) stay finite and preserve truncation sign + Mills ratio
+        from stochtree.utils import _sample_probit_latent
+
+        y_ext = np.array([1.0] * 500 + [0.0] * 500)
+        eta_ext = np.array([-20.0] * 500 + [20.0] * 500)
+        z_ext = _sample_probit_latent(y_ext, eta_ext, np.random.default_rng(42))
+        assert np.all(np.isfinite(z_ext))
+        assert np.all(z_ext[:500] > 0.0)
+        assert np.all(z_ext[500:] < 0.0)
+        # By Mills ratio, E[z | y=1, eta=-20] ~ 1/20 = 0.05 and E[z | y=0, eta=+20] ~ -0.05
+        assert 0.035 < z_ext[:500].mean() < 0.065
+        assert -0.065 < z_ext[500:].mean() < -0.035
+
         group = np.repeat(np.arange(4, dtype=int), 20)
         X_prob = np.column_stack([np.linspace(-1.0, 1.0, 80), np.cos(np.arange(80, dtype=float))])
         y_prob = (np.arange(80) % 2).astype(float)

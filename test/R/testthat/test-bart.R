@@ -1957,7 +1957,19 @@ test_that("BART cloglog preserves caller class label offset and probit handles e
     expect_equal(predict(m_comb, X = X, terms = "y_hat", scale = "class"), classes)
   }
 
-  # 2. Extreme probit linear predictors (|eta| > 8.3) stay finite
+  # 2. Extreme probit linear predictors (|eta| >> 8.3) stay finite and preserve truncation sign + Mills ratio
+  set.seed(42)
+  y_ext <- c(rep(1, 500), rep(0, 500))
+  eta_ext <- c(rep(-20, 500), rep(20, 500))
+  z_ext <- sampleProbitLatent(y_ext, eta_ext)
+  expect_true(all(is.finite(z_ext)))
+  expect_true(all(z_ext[1:500] > 0))
+  expect_true(all(z_ext[501:1000] < 0))
+  expect_gt(mean(z_ext[1:500]), 0.035)
+  expect_lt(mean(z_ext[1:500]), 0.065)
+  expect_gt(mean(z_ext[501:1000]), -0.065)
+  expect_lt(mean(z_ext[501:1000]), -0.035)
+
   grp <- rep(1:4, each = 20)
   X_prob <- cbind(seq(-1, 1, length.out = 80), cos(seq_len(80)))
   y_prob <- as.numeric(seq_len(80) %% 2 == 0)
