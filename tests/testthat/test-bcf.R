@@ -1453,3 +1453,62 @@ test_that("BCF handles logical/1-level categorical columns and upfront test-set/
   )
   expect_equal(dim(m_pi_none$y_hat_test), c(10, 2))
 })
+
+test_that("BCF probit includes tau_0 in latent draws and rejects cloglog link", {
+  skip_on_cran()
+
+  set.seed(42)
+  n <- 400
+  X <- matrix(runif(n * 2, -1, 1), ncol = 2)
+  Z <- as.numeric(rbinom(n, 1, 0.5))
+  pi_vec <- rep(0.5, n)
+  # Probit DGP with no treatment effect heterogeneity on the probit scale (tau = +1.4)
+  latent <- -0.5 + 0.4 * X[, 1] + 1.4 * Z + rnorm(n)
+  y <- as.numeric(latent > 0)
+
+  # 1. cloglog-rfx-bcf (#461): bcf() rejects cloglog link cleanly
+  for (outcome_type in c("binary", "ordinal")) {
+    expect_error(
+      bcf(
+        X_train = X[1:30, ],
+        Z_train = Z[1:30],
+        y_train = y[1:30],
+        propensity_train = pi_vec[1:30],
+        num_gfr = 2,
+        num_mcmc = 2,
+        general_params = list(
+          outcome_model = OutcomeModel(outcome = outcome_type, link = "cloglog")
+        )
+      ),
+      "cloglog"
+    )
+  }
+
+  # 2. bcf-probit-tau0 (#461): with tight tau(X) prior, tau_0 recovers the +1.4 probit effect
+  m_probit <- bcf(
+    X_train = X,
+    Z_train = Z,
+    y_train = y,
+    propensity_train = pi_vec,
+    num_gfr = 5,
+    num_burnin = 60,
+    num_mcmc = 60,
+    general_params = list(
+      random_seed = 1,
+      propensity_covariate = "none",
+      adaptive_coding = FALSE,
+      outcome_model = OutcomeModel(outcome = "binary", link = "probit")
+    ),
+    prognostic_forest_params = list(num_trees = 15),
+    treatment_effect_forest_params = list(
+      num_trees = 5,
+      sample_intercept = TRUE,
+      sample_sigma2_leaf = FALSE,
+      sigma2_leaf_init = 1e-6
+    )
+  )
+  expect_gt(mean(m_probit$tau_0_samples), 1.0)
+  expect_lt(mean(m_probit$tau_0_samples), 1.8)
+  expect_gt(mean(m_probit$tau_hat_train), 1.0)
+  expect_lt(mean(m_probit$tau_hat_train), 1.8)
+})
