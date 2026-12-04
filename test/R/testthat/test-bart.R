@@ -1957,38 +1957,52 @@ test_that("BART cloglog preserves caller class label offset and probit handles e
     expect_equal(predict(m_comb, X = X, terms = "y_hat", scale = "class"), classes)
   }
 
-  # 2. Extreme probit linear predictors (|eta| >> 8.3) stay finite and preserve truncation sign + Mills ratio
+  # 2. Direct unit tests of sampleProbitLatent on moderate and extreme eta
   set.seed(42)
-  y_ext <- c(rep(1, 500), rep(0, 500))
-  eta_ext <- c(rep(-20, 500), rep(20, 500))
+  m_draws <- 20000
+  cases <- list(
+    list(y = 1, eta = -1.2, w = NULL),
+    list(y = 1, eta = 0.8, w = 2.5),
+    list(y = 0, eta = 1.3, w = NULL),
+    list(y = 0, eta = -0.6, w = 0.5)
+  )
+  for (cs in cases) {
+    sigma <- if (is.null(cs$w)) 1.0 else 1.0 / sqrt(cs$w)
+    alpha <- -cs$eta / sigma
+    w_vec <- if (is.null(cs$w)) NULL else rep(cs$w, m_draws)
+    z_draws <- sampleProbitLatent(rep(cs$y, m_draws), rep(cs$eta, m_draws), w_vec)
+    if (cs$y == 1) {
+      expect_true(all(z_draws > 0))
+      lam <- dnorm(alpha) / pnorm(alpha, lower.tail = FALSE)
+      expected_mean <- cs$eta + sigma * lam
+      expected_var <- (sigma^2) * (1 + alpha * lam - lam^2)
+    } else {
+      expect_true(all(z_draws < 0))
+      lam <- dnorm(alpha) / pnorm(alpha)
+      expected_mean <- cs$eta - sigma * lam
+      expected_var <- (sigma^2) * (1 - alpha * lam - lam^2)
+    }
+    expect_lt(abs(mean(z_draws) - expected_mean), 0.03)
+    expect_lt(abs(var(z_draws) - expected_var), 0.03)
+  }
+
+  # Extreme tails (|eta| = 20 and 50) + zero-weight passthrough
+  y_ext <- c(rep(1, 1000), rep(0, 1000), rep(1, 1000), rep(0, 1000))
+  eta_ext <- c(rep(-20, 1000), rep(20, 1000), rep(-50, 1000), rep(50, 1000))
   z_ext <- sampleProbitLatent(y_ext, eta_ext)
   expect_true(all(is.finite(z_ext)))
-  expect_true(all(z_ext[1:500] > 0))
-  expect_true(all(z_ext[501:1000] < 0))
-  expect_gt(mean(z_ext[1:500]), 0.035)
-  expect_lt(mean(z_ext[1:500]), 0.065)
-  expect_gt(mean(z_ext[501:1000]), -0.065)
-  expect_lt(mean(z_ext[501:1000]), -0.035)
-
-  grp <- rep(1:4, each = 20)
-  X_prob <- cbind(seq(-1, 1, length.out = 80), cos(seq_len(80)))
-  y_prob <- as.numeric(seq_len(80) %% 2 == 0)
-  m_prob <- bart(
-    X_train = X_prob,
-    y_train = y_prob,
-    rfx_group_ids_train = grp,
-    num_gfr = 3,
-    num_burnin = 5,
-    num_mcmc = 5,
-    general_params = list(
-      random_seed = 1,
-      outcome_model = OutcomeModel(outcome = "binary", link = "probit")
-    ),
-    mean_forest_params = list(num_trees = 10),
-    random_effects_params = list(
-      model_spec = "intercept_only",
-      working_parameter_prior_mean = 5.0
-    )
+  expect_true(all(z_ext[y_ext == 1] > 0))
+  expect_true(all(z_ext[y_ext == 0] < 0))
+  expect_gt(mean(z_ext[1:1000]), 0.04)
+  expect_lt(mean(z_ext[1:1000]), 0.06)
+  expect_gt(mean(z_ext[1001:2000]), -0.06)
+  expect_lt(mean(z_ext[1001:2000]), -0.04)
+  expect_gt(mean(z_ext[2001:3000]), 0.015)
+  expect_lt(mean(z_ext[2001:3000]), 0.025)
+  expect_gt(mean(z_ext[3001:4000]), -0.025)
+  expect_lt(mean(z_ext[3001:4000]), -0.015)
+  expect_equal(
+    sampleProbitLatent(c(0, 1), c(12.5, -12.5), c(0, 0)),
+    c(12.5, -12.5)
   )
-  expect_true(all(is.finite(m_prob$y_hat_train)))
 })

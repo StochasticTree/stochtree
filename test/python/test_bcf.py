@@ -1826,14 +1826,13 @@ class TestBCFBooleanTreatment:
         import pytest
         from stochtree import OutcomeModel
 
-        n = 300
-        idx = np.arange(1, n + 1, dtype=float)
-        X = np.column_stack([np.sin(idx), np.cos(idx)])
-        Z = (idx % 2 == 0).astype(float)
+        rng = np.random.default_rng(42)
+        n = 400
+        X = rng.uniform(-1.0, 1.0, size=(n, 2))
+        Z = rng.binomial(1, 0.5, size=n).astype(float)
         pi = np.full(n, 0.5)
-        # Deterministic probit DGP with constant probit CATE = +1.4:
-        # for Z=0, latent < 0 ~80%; for Z=1, latent > 0 ~85%.
-        latent = -0.7 + 0.3 * X[:, 0] + 1.4 * Z + 0.9 * np.sin(7.0 * idx)
+        # Probit DGP with no treatment effect heterogeneity on the probit scale (tau = +1.4)
+        latent = -0.5 + 0.4 * X[:, 0] + 1.4 * Z + rng.standard_normal(n)
         y = (latent > 0.0).astype(float)
 
         # 1. cloglog-rfx-bcf (#461): BCFModel rejects cloglog link cleanly
@@ -1853,7 +1852,7 @@ class TestBCFBooleanTreatment:
                     },
                 )
 
-        # 2. bcf-probit-tau0 (#461): with tight tau(X) prior, tau_0 carries the probit CATE
+        # 2. bcf-probit-tau0 (#461): with tight tau(X) prior, tau_0 recovers the +1.4 probit effect
         m_probit = BCFModel()
         m_probit.sample(
             X_train=X,
@@ -1877,32 +1876,8 @@ class TestBCFBooleanTreatment:
                 "sigma2_leaf_init": 1e-6,
             },
         )
-        # Before fix, tau_0_samples stayed near 0 (~0.05); with fix, concentrates > 0.8
-        assert float(m_probit.tau_0_samples[0].mean()) > 0.8
-        assert float(m_probit.tau_hat_train.mean()) > 0.8
-
-        # 3. Extreme probit linear predictors (|eta| > 8.3) stay finite in BCFModel
-        group = np.repeat(np.arange(4, dtype=int), 20)
-        m_ext = BCFModel()
-        m_ext.sample(
-            X_train=X[:80],
-            Z_train=Z[:80],
-            y_train=y[:80],
-            propensity_train=pi[:80],
-            rfx_group_ids_train=group,
-            num_gfr=3,
-            num_burnin=5,
-            num_mcmc=5,
-            general_params={
-                "random_seed": 2,
-                "propensity_covariate": "none",
-                "outcome_model": OutcomeModel(outcome="binary", link="probit"),
-            },
-            prognostic_forest_params={"num_trees": 10},
-            treatment_effect_forest_params={"num_trees": 5},
-            random_effects_params={
-                "model_spec": "intercept_only",
-                "working_parameter_prior_mean": 5.0,
-            },
-        )
-        assert np.all(np.isfinite(m_ext.y_hat_train))
+        # Before fix, tau_0_samples collapsed near 0 (~0.05); with fix, concentrates around +1.4
+        tau_0_mean = float(m_probit.tau_0_samples[0].mean())
+        tau_hat_mean = float(m_probit.tau_hat_train.mean())
+        assert 1.0 < tau_0_mean < 1.8
+        assert 1.0 < tau_hat_mean < 1.8

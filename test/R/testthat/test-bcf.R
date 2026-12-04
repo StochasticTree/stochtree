@@ -1457,12 +1457,13 @@ test_that("BCF handles logical/1-level categorical columns and upfront test-set/
 test_that("BCF probit includes tau_0 in latent draws and rejects cloglog link", {
   skip_on_cran()
 
-  n <- 300
-  idx <- seq_len(n)
-  X <- cbind(sin(idx), cos(idx))
-  Z <- as.numeric(idx %% 2 == 0)
+  set.seed(42)
+  n <- 400
+  X <- matrix(runif(n * 2, -1, 1), ncol = 2)
+  Z <- as.numeric(rbinom(n, 1, 0.5))
   pi_vec <- rep(0.5, n)
-  latent <- -0.7 + 0.3 * X[, 1] + 1.4 * Z + 0.9 * sin(7 * idx)
+  # Probit DGP with no treatment effect heterogeneity on the probit scale (tau = +1.4)
+  latent <- -0.5 + 0.4 * X[, 1] + 1.4 * Z + rnorm(n)
   y <- as.numeric(latent > 0)
 
   # 1. cloglog-rfx-bcf (#461): bcf() rejects cloglog link cleanly
@@ -1483,7 +1484,7 @@ test_that("BCF probit includes tau_0 in latent draws and rejects cloglog link", 
     )
   }
 
-  # 2. bcf-probit-tau0 (#461): with tight tau(X) prior, tau_0 carries the probit CATE
+  # 2. bcf-probit-tau0 (#461): with tight tau(X) prior, tau_0 recovers the +1.4 probit effect
   m_probit <- bcf(
     X_train = X,
     Z_train = Z,
@@ -1506,31 +1507,8 @@ test_that("BCF probit includes tau_0 in latent draws and rejects cloglog link", 
       sigma2_leaf_init = 1e-6
     )
   )
-  expect_gt(mean(m_probit$tau_0_samples), 0.8)
-  expect_gt(mean(m_probit$tau_hat_train), 0.8)
-
-  # 3. Extreme probit linear predictors (|eta| > 8.3) stay finite in bcf()
-  grp <- rep(1:4, each = 20)
-  m_ext <- bcf(
-    X_train = X[1:80, ],
-    Z_train = Z[1:80],
-    y_train = y[1:80],
-    propensity_train = pi_vec[1:80],
-    rfx_group_ids_train = grp,
-    num_gfr = 3,
-    num_burnin = 5,
-    num_mcmc = 5,
-    general_params = list(
-      random_seed = 2,
-      propensity_covariate = "none",
-      outcome_model = OutcomeModel(outcome = "binary", link = "probit")
-    ),
-    prognostic_forest_params = list(num_trees = 10),
-    treatment_effect_forest_params = list(num_trees = 5),
-    random_effects_params = list(
-      model_spec = "intercept_only",
-      working_parameter_prior_mean = 5.0
-    )
-  )
-  expect_true(all(is.finite(m_ext$y_hat_train)))
+  expect_gt(mean(m_probit$tau_0_samples), 1.0)
+  expect_lt(mean(m_probit$tau_0_samples), 1.8)
+  expect_gt(mean(m_probit$tau_hat_train), 1.0)
+  expect_lt(mean(m_probit$tau_hat_train), 1.8)
 })

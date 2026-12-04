@@ -2660,38 +2660,53 @@ class TestBARTCloglog:
             m_legacy.from_json(json.dumps(raw))
             assert m_legacy.cloglog_min_label == (1 if outcome_type == "ordinal" else 0)
 
-        # 2. Extreme probit linear predictors (|eta| >> 8.3) stay finite and preserve truncation sign + Mills ratio
+        # 2. Direct unit tests of _sample_probit_latent on moderate and extreme eta
+        from scipy.stats import norm
         from stochtree.utils import _sample_probit_latent
 
-        y_ext = np.array([1.0] * 500 + [0.0] * 500)
-        eta_ext = np.array([-20.0] * 500 + [20.0] * 500)
-        z_ext = _sample_probit_latent(y_ext, eta_ext, np.random.default_rng(42))
-        assert np.all(np.isfinite(z_ext))
-        assert np.all(z_ext[:500] > 0.0)
-        assert np.all(z_ext[500:] < 0.0)
-        # By Mills ratio, E[z | y=1, eta=-20] ~ 1/20 = 0.05 and E[z | y=0, eta=+20] ~ -0.05
-        assert 0.035 < z_ext[:500].mean() < 0.065
-        assert -0.065 < z_ext[500:].mean() < -0.035
+        rng_prob = np.random.default_rng(42)
+        m_draws = 20000
+        for y_val, eta_val, w_val in (
+            (1.0, -1.2, None),
+            (1.0, 0.8, 2.5),
+            (0.0, 1.3, None),
+            (0.0, -0.6, 0.5),
+        ):
+            sigma = 1.0 if w_val is None else 1.0 / np.sqrt(w_val)
+            alpha = -eta_val / sigma
+            y_arr = np.full(m_draws, y_val)
+            eta_arr = np.full(m_draws, eta_val)
+            w_arr = None if w_val is None else np.full(m_draws, w_val)
+            z_draws = _sample_probit_latent(y_arr, eta_arr, rng_prob, w_arr)
+            if y_val == 1.0:
+                assert np.all(z_draws > 0.0)
+                lam = norm.pdf(alpha) / norm.sf(alpha)
+                expected_mean = eta_val + sigma * lam
+                expected_var = (sigma**2) * (1.0 + alpha * lam - lam**2)
+            else:
+                assert np.all(z_draws < 0.0)
+                lam = norm.pdf(alpha) / norm.cdf(alpha)
+                expected_mean = eta_val - sigma * lam
+                expected_var = (sigma**2) * (1.0 - alpha * lam - lam**2)
+            assert abs(z_draws.mean() - expected_mean) < 0.03
+            assert abs(z_draws.var() - expected_var) < 0.03
 
-        group = np.repeat(np.arange(4, dtype=int), 20)
-        X_prob = np.column_stack([np.linspace(-1.0, 1.0, 80), np.cos(np.arange(80, dtype=float))])
-        y_prob = (np.arange(80) % 2).astype(float)
-        m_prob = BARTModel()
-        m_prob.sample(
-            X_train=X_prob,
-            y_train=y_prob,
-            rfx_group_ids_train=group,
-            num_gfr=3,
-            num_burnin=5,
-            num_mcmc=5,
-            general_params={
-                "random_seed": 1,
-                "outcome_model": OutcomeModel(outcome="binary", link="probit"),
-            },
-            mean_forest_params={"num_trees": 10},
-            random_effects_params={
-                "model_spec": "intercept_only",
-                "working_parameter_prior_mean": 5.0,
-            },
+        # Extreme tails (|eta| = 20 and 50) + zero-weight passthrough
+        y_ext = np.array([1.0] * 1000 + [0.0] * 1000 + [1.0] * 1000 + [0.0] * 1000)
+        eta_ext = np.array([-20.0] * 1000 + [20.0] * 1000 + [-50.0] * 1000 + [50.0] * 1000)
+        z_ext = _sample_probit_latent(y_ext, eta_ext, rng_prob)
+        assert np.all(np.isfinite(z_ext))
+        assert np.all(z_ext[y_ext == 1.0] > 0.0)
+        assert np.all(z_ext[y_ext == 0.0] < 0.0)
+        assert 0.04 < z_ext[:1000].mean() < 0.06
+        assert -0.06 < z_ext[1000:2000].mean() < -0.04
+        assert 0.015 < z_ext[2000:3000].mean() < 0.025
+        assert -0.025 < z_ext[3000:].mean() < -0.015
+
+        z_zero_w = _sample_probit_latent(
+            np.array([0.0, 1.0]),
+            np.array([12.5, -12.5]),
+            rng_prob,
+            observation_weights=np.array([0.0, 0.0]),
         )
-        assert np.all(np.isfinite(m_prob.y_hat_train))
+        np.testing.assert_array_equal(z_zero_w, np.array([12.5, -12.5]))
