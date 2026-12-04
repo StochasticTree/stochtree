@@ -436,7 +436,7 @@ class BARTModel:
             raise ValueError("num_chains must be an integer greater than 0")
 
         # Check if there are enough GFR samples to seed num_chains samplers
-        if num_gfr > 0:
+        if previous_model_json is None and num_gfr > 0:
             if num_chains > num_gfr:
                 raise ValueError(
                     "num_chains > num_gfr, meaning we do not have enough GFR samples to seed num_chains distinct MCMC chains"
@@ -742,6 +742,7 @@ class BARTModel:
                     warnings.warn(
                         "A previous model is being used to initialize this sampler, so num_gfr will be ignored and the MCMC sampler will be run from the previous samples"
                     )
+                    num_gfr = 0
             previous_bart_model = BARTModel()
             previous_bart_model.from_json(previous_model_json)
             prev_num_samples = previous_bart_model.num_samples
@@ -1145,6 +1146,11 @@ class BARTModel:
                     a_forest = 1.0
                 if not b_forest:
                     b_forest = 1.0
+
+        # Work on a copy so user-supplied 2D sigma2_leaf_init arrays are not mutated,
+        # and retain initial leaf scale for cold multi-chain root resets.
+        current_leaf_scale = current_leaf_scale.copy()
+        leaf_scale_init = current_leaf_scale.copy()
 
         # Runtime checks on RFX group ids
         self.has_rfx = False
@@ -1702,7 +1708,7 @@ class BARTModel:
                             active_forest_variance,
                             forest_dataset_train,
                             residual_train,
-                            True,
+                            False,
                         )
                         if self.has_rfx:
                             rfx_dataset_train.update_variance_weights(
@@ -1754,8 +1760,8 @@ class BARTModel:
                             True,
                         )
                         # Reset mean forest leaf scale
-                        if sample_sigma2_leaf and previous_leaf_var_samples is not None:
-                            current_leaf_scale[0, 0] = sigma2_leaf
+                        if sample_sigma2_leaf:
+                            current_leaf_scale[:] = leaf_scale_init
                             forest_model_config_mean.update_leaf_model_scale(
                                 current_leaf_scale
                             )

@@ -540,7 +540,7 @@ class BCFModel:
             raise ValueError("num_chains must be an integer greater than 0")
 
         # Check if there are enough GFR samples to seed num_chains samplers
-        if num_gfr > 0:
+        if previous_model_json is None and num_gfr > 0:
             if num_chains > num_gfr:
                 raise ValueError(
                     "num_chains > num_gfr, meaning we do not have enough GFR samples to seed num_chains distinct MCMC chains"
@@ -573,13 +573,18 @@ class BCFModel:
                     warnings.warn(
                         "A previous model is being used to initialize this sampler, so num_gfr will be ignored and the MCMC sampler will be run from the previous samples"
                     )
+                    num_gfr = 0
             previous_bcf_model = BCFModel()
             previous_bcf_model.from_json(previous_model_json)
             prev_num_samples = previous_bcf_model.num_samples
+            if prev_num_samples < 1:
+                raise ValueError(
+                    "`previous_model_json` must contain at least one sample"
+                )
             if not has_prev_model_index:
-                previous_model_warmstart_sample_num = prev_num_samples
+                previous_model_warmstart_sample_num = prev_num_samples - 1
                 warnings.warn(
-                    "`previous_model_warmstart_sample_num` was not provided alongside `previous_model_json`, so it will be set to the number of samples available in `previous_model_json`"
+                    "`previous_model_warmstart_sample_num` was not provided alongside `previous_model_json`, so it will be set to the final sample index available in `previous_model_json`"
                 )
             else:
                 if previous_model_warmstart_sample_num < 0:
@@ -1544,6 +1549,13 @@ class BCFModel:
                 if not b_forest:
                     b_forest = 1.0
 
+        # Work on copies so user-supplied 2D sigma2_leaf_init arrays are not mutated,
+        # and retain initial leaf scales for cold multi-chain root resets.
+        current_leaf_scale_mu = current_leaf_scale_mu.copy()
+        leaf_scale_mu_init = current_leaf_scale_mu.copy()
+        current_leaf_scale_tau = current_leaf_scale_tau.copy()
+        leaf_scale_tau_init = current_leaf_scale_tau.copy()
+
         # Set up random effects structures
         if self.has_rfx:
             # Prior parameters
@@ -2388,7 +2400,7 @@ class BCFModel:
                             active_forest_variance,
                             forest_dataset_train,
                             residual_train,
-                            True,
+                            False,
                         )
                         if self.has_rfx:
                             rfx_dataset_train.update_variance_weights(
@@ -2529,20 +2541,14 @@ class BCFModel:
                         current_sigma2 = sigma2_init
                         global_model_config.update_global_error_variance(current_sigma2)
                     # Reset mu forest leaf scale
-                    if (
-                        sample_sigma2_leaf_mu
-                        and previous_leaf_var_mu_samples is not None
-                    ):
-                        current_leaf_scale_mu[0, 0] = sigma2_leaf_mu
+                    if sample_sigma2_leaf_mu:
+                        current_leaf_scale_mu[:] = leaf_scale_mu_init
                         forest_model_config_mu.update_leaf_model_scale(
                             current_leaf_scale_mu
                         )
-                    # Reset mu forest leaf scale
-                    if (
-                        sample_sigma2_leaf_tau
-                        and previous_leaf_var_tau_samples is not None
-                    ):
-                        current_leaf_scale_tau[0, 0] = sigma2_leaf_tau
+                    # Reset tau forest leaf scale
+                    if sample_sigma2_leaf_tau:
+                        current_leaf_scale_tau[:] = leaf_scale_tau_init
                         forest_model_config_tau.update_leaf_model_scale(
                             current_leaf_scale_tau
                         )

@@ -1272,3 +1272,96 @@ test_that("Variance forest weights propagate into BCF random effects, tau_0, and
     expect_lt(cate_mean, 2.5)
   }
 })
+
+test_that("BCF previous_model_json ignores default num_gfr and updates tau leaf scale in GFR", {
+  skip_on_cran()
+
+  n <- 120
+  idx <- seq_len(n)
+  X <- cbind(sin(idx), cos(idx), idx / n)
+  Z <- as.numeric(idx %% 2 == 0)
+  pi_vec <- rep(0.5, n)
+  f <- 2.0 * X[, 3] + 1.5 * Z
+  y <- f + 0.1 * sin(11 * idx)
+
+  prev <- bcf(
+    X_train = X,
+    Z_train = Z,
+    y_train = y,
+    propensity_train = pi_vec,
+    num_gfr = 0,
+    num_burnin = 25,
+    num_mcmc = 15,
+    general_params = list(random_seed = 1, propensity_covariate = "none"),
+    prognostic_forest_params = list(num_trees = 10),
+    treatment_effect_forest_params = list(num_trees = 5, sample_sigma2_leaf = TRUE)
+  )
+  js <- saveBCFModelToJsonString(prev)
+
+  fresh <- bcf(
+    X_train = X,
+    Z_train = Z,
+    y_train = y,
+    propensity_train = pi_vec,
+    num_mcmc = 10,
+    general_params = list(random_seed = 2, propensity_covariate = "none"),
+    prognostic_forest_params = list(num_trees = 10),
+    treatment_effect_forest_params = list(num_trees = 5)
+  )
+
+  expect_warning(
+    continued <- bcf(
+      X_train = X,
+      Z_train = Z,
+      y_train = y,
+      propensity_train = pi_vec,
+      num_mcmc = 10,
+      previous_model_json = js,
+      previous_model_warmstart_sample_num = 15,
+      general_params = list(
+        random_seed = 2,
+        propensity_covariate = "none",
+        num_chains = 6
+      ),
+      prognostic_forest_params = list(num_trees = 10),
+      treatment_effect_forest_params = list(num_trees = 5, sample_sigma2_leaf = TRUE)
+    ),
+    "num_gfr will be ignored"
+  )
+  expect_equal(continued$model_params$num_gfr, 0)
+  expect_equal(dim(continued$y_hat_train), c(n, 60))
+  expect_false(isTRUE(all.equal(continued$y_hat_train[, 1:10], fresh$y_hat_train)))
+  expect_lt(sqrt(mean((rowMeans(continued$y_hat_train) - f)^2)), 0.30)
+
+  # Verify GFR sample_sigma2_leaf_tau updates tau's config rather than mu's config:
+  # with sample_sigma2_leaf = FALSE on mu (fixed tiny 1e-10) and TRUE on tau, mu must stay near 0
+  m_gfr_tau <- bcf(
+    X_train = X,
+    Z_train = Z,
+    y_train = y,
+    propensity_train = pi_vec,
+    num_gfr = 5,
+    num_burnin = 0,
+    num_mcmc = 0,
+    general_params = list(
+      random_seed = 3,
+      propensity_covariate = "none",
+      keep_gfr = TRUE,
+      standardize = FALSE
+    ),
+    prognostic_forest_params = list(
+      num_trees = 5,
+      sample_sigma2_leaf = FALSE,
+      sigma2_leaf_init = 1e-12
+    ),
+    treatment_effect_forest_params = list(
+      num_trees = 5,
+      sample_sigma2_leaf = TRUE,
+      sigma2_leaf_init = 1e-12
+    )
+  )
+  # Because tau's leaf scale updates upward after GFR iter 1 while mu's stays at 1e-12,
+  # tau adapts away from 0 by GFR iter 5 whereas mu remains pinned at its initial mean.
+  expect_lt(sd(m_gfr_tau$mu_hat_train[, 5]), 1e-4)
+  expect_gt(mean(abs(m_gfr_tau$tau_hat_train[, 5])), 0.2)
+})

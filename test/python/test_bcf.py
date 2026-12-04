@@ -1562,3 +1562,117 @@ class TestBCFBooleanTreatment:
             )
             cate_mean = float(m_het.tau_hat_train.mean())
             assert 1.5 < cate_mean < 2.5
+
+    def test_bcf_previous_model_warmstart_and_leaf_scale_resets(self):
+        import warnings
+        import pytest
+
+        n = 150
+        idx = np.arange(1, n + 1, dtype=float)
+        X = np.column_stack([np.sin(idx), np.cos(idx), (idx / n)])
+        Z = (idx % 2 == 0).astype(float)
+        pi = np.full(n, 0.5)
+        f = 2.0 * X[:, 2] + 1.5 * Z
+        sd = np.exp(0.8 * X[:, 0] - 1.2)
+        y = f + sd * np.sin(11.0 * idx)
+
+        prev = BCFModel()
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            prev.sample(
+                X_train=X,
+                Z_train=Z,
+                y_train=y,
+                propensity_train=pi,
+                num_gfr=0,
+                num_burnin=30,
+                num_mcmc=15,
+                general_params={"random_seed": 1, "propensity_covariate": "none"},
+                prognostic_forest_params={"num_trees": 10},
+                treatment_effect_forest_params={"num_trees": 5},
+                variance_forest_params={"num_trees": 10},
+            )
+        js = prev.to_json()
+
+        fresh = BCFModel()
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            fresh.sample(
+                X_train=X,
+                Z_train=Z,
+                y_train=y,
+                propensity_train=pi,
+                num_mcmc=10,
+                general_params={"random_seed": 2, "propensity_covariate": "none"},
+                prognostic_forest_params={"num_trees": 10},
+                treatment_effect_forest_params={"num_trees": 5},
+                variance_forest_params={"num_trees": 10},
+            )
+
+        continued = BCFModel()
+        with pytest.warns(UserWarning, match="num_gfr will be ignored"):
+            continued.sample(
+                X_train=X,
+                Z_train=Z,
+                y_train=y,
+                propensity_train=pi,
+                num_mcmc=10,
+                previous_model_json=js,
+                general_params={
+                    "random_seed": 2,
+                    "propensity_covariate": "none",
+                    "num_chains": 6,
+                },
+                prognostic_forest_params={"num_trees": 10},
+                treatment_effect_forest_params={"num_trees": 5},
+                variance_forest_params={"num_trees": 10},
+            )
+        assert continued.num_gfr == 0
+        assert continued.y_hat_train.shape == (n, 60)
+        assert not np.array_equal(continued.y_hat_train[:, :10], fresh.y_hat_train)
+        rmse_continued = float(np.sqrt(np.mean((continued.y_hat_train.mean(axis=1) - f) ** 2)))
+        assert rmse_continued < 0.35
+
+        # leaf-scale-init (#461): 2D tau sigma2_leaf_init is not mutated, and cold multi-chain
+        # runs reset both mu and tau leaf scales on each chain
+        init_tau_arr = np.array([[1000.0]])
+        m_chains = BCFModel()
+        m_chains.sample(
+            X_train=X[:20],
+            Z_train=Z[:20],
+            y_train=np.linspace(-0.1, 0.1, 20),
+            propensity_train=pi[:20],
+            num_gfr=0,
+            num_burnin=0,
+            num_mcmc=15,
+            general_params={
+                "random_seed": 3,
+                "propensity_covariate": "none",
+                "num_chains": 3,
+                "sample_sigma2_global": False,
+                "sigma2_global_init": 1000.0,
+                "adaptive_coding": False,
+            },
+            prognostic_forest_params={
+                "num_trees": 20,
+                "alpha": 1e-12,
+                "sigma2_leaf_shape": 10.0,
+                "sigma2_leaf_scale": 0.001,
+                "sigma2_leaf_init": 1000.0,
+            },
+            treatment_effect_forest_params={
+                "num_trees": 20,
+                "alpha": 1e-12,
+                "sigma2_leaf_shape": 10.0,
+                "sigma2_leaf_scale": 0.001,
+                "sample_sigma2_leaf": True,
+                "sigma2_leaf_init": init_tau_arr,
+            },
+        )
+        assert init_tau_arr[0, 0] == 1000.0
+        mu_draws = m_chains.leaf_scale_mu_samples.reshape(3, 15)
+        tau_draws = m_chains.leaf_scale_tau_samples.reshape(3, 15)
+        assert mu_draws[0, -1] < 0.05 and mu_draws[1, -1] < 0.05
+        assert mu_draws[0, 0] > 2.0 and mu_draws[1, 0] > 2.0 and mu_draws[2, 0] > 2.0
+        assert tau_draws[0, -1] < 0.05 and tau_draws[1, -1] < 0.05
+        assert tau_draws[0, 0] > 2.0 and tau_draws[1, 0] > 2.0 and tau_draws[2, 0] > 2.0
