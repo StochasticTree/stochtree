@@ -13,7 +13,6 @@
 #include <stochtree/log.h>
 #include <stochtree/meta.h>
 #include <stochtree/normal_sampler.h>
-#include <stochtree/openmp_utils.h>
 #include <stochtree/partition_tracker.h>
 #include <stochtree/prior.h>
 #include <stochtree/tree.h>
@@ -1278,59 +1277,14 @@ static inline void AccumulateSuffStatProposed(
   UnsortedNodeSampleTracker* unsorted_node_sample_tracker = tracker.GetUnsortedNodeSampleTracker();
   FeatureUnsortedPartition* feature_partition = unsorted_node_sample_tracker->GetFeaturePartition(tree_num);
 
-  // Determine the number of threads to use
-  int chunk_size = (node_end_index - node_begin_index) / num_threads;
-  if (chunk_size < 100) {
-    num_threads = 1;
-    chunk_size = node_end_index - node_begin_index;
-  }
-
-  if (num_threads > 1) {
-    // Split the work into num_threads chunks
-    std::vector<std::pair<int, int>> thread_ranges(num_threads);
-    std::vector<SuffStatType> thread_suff_stats_node;
-    std::vector<SuffStatType> thread_suff_stats_left;
-    std::vector<SuffStatType> thread_suff_stats_right;
-    for (int i = 0; i < num_threads; i++) {
-      thread_ranges[i] = std::make_pair(node_begin_index + i * chunk_size,
-                                        node_begin_index + (i + 1) * chunk_size);
-      thread_suff_stats_node.emplace_back(suff_stat_args...);
-      thread_suff_stats_left.emplace_back(suff_stat_args...);
-      thread_suff_stats_right.emplace_back(suff_stat_args...);
-    }
-
-    // Accumulate sufficient statistics
-    StochTree::ParallelFor(0, num_threads, num_threads, [&](int i) {
-      int start_idx = thread_ranges[i].first;
-      int end_idx = thread_ranges[i].second;
-      for (int idx = start_idx; idx < end_idx; idx++) {
-        int obs_num = feature_partition->indices_[idx];
-        double feature_value = dataset.CovariateValue(obs_num, split_feature);
-        thread_suff_stats_node[i].IncrementSuffStat(dataset, residual.GetData(), tracker, obs_num, tree_num);
-        if (split.SplitTrue(feature_value)) {
-          thread_suff_stats_left[i].IncrementSuffStat(dataset, residual.GetData(), tracker, obs_num, tree_num);
-        } else {
-          thread_suff_stats_right[i].IncrementSuffStat(dataset, residual.GetData(), tracker, obs_num, tree_num);
-        }
-      }
-    });
-
-    // Combine the thread-local sufficient statistics
-    for (int i = 0; i < num_threads; i++) {
-      node_suff_stat.AddSuffStatInplace(thread_suff_stats_node[i]);
-      left_suff_stat.AddSuffStatInplace(thread_suff_stats_left[i]);
-      right_suff_stat.AddSuffStatInplace(thread_suff_stats_right[i]);
-    }
-  } else {
-    for (int idx = node_begin_index; idx < node_end_index; idx++) {
-      int obs_num = feature_partition->indices_[idx];
-      double feature_value = dataset.CovariateValue(obs_num, split_feature);
-      node_suff_stat.IncrementSuffStat(dataset, residual.GetData(), tracker, obs_num, tree_num);
-      if (split.SplitTrue(feature_value)) {
-        left_suff_stat.IncrementSuffStat(dataset, residual.GetData(), tracker, obs_num, tree_num);
-      } else {
-        right_suff_stat.IncrementSuffStat(dataset, residual.GetData(), tracker, obs_num, tree_num);
-      }
+  for (int idx = node_begin_index; idx < node_end_index; idx++) {
+    int obs_num = feature_partition->indices_[idx];
+    double feature_value = dataset.CovariateValue(obs_num, split_feature);
+    node_suff_stat.IncrementSuffStat(dataset, residual.GetData(), tracker, obs_num, tree_num);
+    if (split.SplitTrue(feature_value)) {
+      left_suff_stat.IncrementSuffStat(dataset, residual.GetData(), tracker, obs_num, tree_num);
+    } else {
+      right_suff_stat.IncrementSuffStat(dataset, residual.GetData(), tracker, obs_num, tree_num);
     }
   }
 }
