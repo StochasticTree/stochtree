@@ -466,5 +466,47 @@ TEST(Forest, CloglogClassLabelValidationAndOverflowSplitGuard) {
   }
 }
 
+TEST(Forest, EvaluateProposedSplitIncludesAllObservationsAcrossThreadCounts) {
+  // n = 305 satisfies chunk_size >= 100 for num_threads = 2 (remainder 1) and num_threads = 3 (remainder 2)
+  int n = 305;
+  int p = 1;
+  std::vector<double> covariates(n, 0.0);
+  std::vector<double> residuals(n, 0.0);
+  // Put distinct feature values and large residuals in the last two rows (indices 303 and 304)
+  covariates[n - 2] = 1.0;
+  covariates[n - 1] = 1.0;
+  residuals[n - 2] = 25.0;
+  residuals[n - 1] = 25.0;
+
+  StochTree::ForestDataset dataset;
+  dataset.AddCovariates(covariates.data(), n, p, true);
+  StochTree::ColumnVector residual(residuals.data(), n);
+  std::vector<StochTree::FeatureType> feature_types(p, StochTree::FeatureType::kNumeric);
+  StochTree::ForestTracker tracker(dataset.GetCovariates(), feature_types, 1, n);
+  StochTree::GaussianConstantLeafModel leaf_model(1.0);
+  StochTree::TreeSplit split(0.5);
+
+  auto eval_single = StochTree::EvaluateProposedSplit<
+      StochTree::GaussianConstantLeafModel,
+      StochTree::GaussianConstantSuffStat>(
+      dataset, tracker, residual, leaf_model, split, 0, 0, 0, 1.0, 1
+  );
+  EXPECT_EQ(std::get<2>(eval_single), n - 2);
+  EXPECT_EQ(std::get<3>(eval_single), 2);
+
+  for (int num_threads : {2, 3, 4}) {
+    auto eval_mt = StochTree::EvaluateProposedSplit<
+        StochTree::GaussianConstantLeafModel,
+        StochTree::GaussianConstantSuffStat>(
+        dataset, tracker, residual, leaf_model, split, 0, 0, 0, 1.0, num_threads
+    );
+    EXPECT_EQ(std::get<2>(eval_mt), n - 2);
+    EXPECT_EQ(std::get<3>(eval_mt), 2);
+    EXPECT_DOUBLE_EQ(std::get<0>(eval_mt), std::get<0>(eval_single));
+    EXPECT_DOUBLE_EQ(std::get<1>(eval_mt), std::get<1>(eval_single));
+  }
+}
+
+
 
 
