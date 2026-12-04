@@ -2018,6 +2018,39 @@ class TestBARTKeepDropVars:
         assert not m_dup.forest_container_mean.is_leaf_node(0, 0, 0)
         assert m_dup.forest_container_mean.node_split_threshold(0, 0, 0) == unique_vals[73]
 
+    def test_mcmc_grow_num_threads_includes_all_observations(self):
+        # Regression test for #459: n = 201 with num_threads = 2 previously processed two chunks
+        # of 100 and skipped row 200 during MCMC grow evaluation, rejecting every grow proposal.
+        n = 201
+        X = np.zeros((n, 1))
+        X[n - 1, 0] = 1.0
+        y = 0.1 * np.sin(np.arange(1, n + 1, dtype=float))
+        y[n - 1] = 30.0
+
+        models = {}
+        for num_threads in (1, 2):
+            m = BARTModel()
+            m.sample(
+                X_train=X,
+                y_train=y,
+                num_gfr=0,
+                num_burnin=20,
+                num_mcmc=10,
+                general_params={"random_seed": 1, "num_threads": num_threads},
+                mean_forest_params={"num_trees": 50, "min_samples_leaf": 1},
+            )
+            models[num_threads] = m
+
+        assert models[1].forest_container_mean.get_overall_split_counts(1)[0] > 0
+        np.testing.assert_array_equal(
+            models[2].forest_container_mean.get_overall_split_counts(1),
+            models[1].forest_container_mean.get_overall_split_counts(1),
+        )
+        np.testing.assert_allclose(
+            models[2].y_hat_train, models[1].y_hat_train, rtol=0, atol=1e-15
+        )
+        assert models[2].y_hat_train[n - 1].mean() > 20.0
+
 
 class TestBARTCloglog:
     @staticmethod
@@ -2248,5 +2281,6 @@ class TestBARTCloglog:
         np.testing.assert_allclose(
             dataset.get_auxiliary_data_vector(1), np.full(6, 1.5), rtol=0, atol=1e-15
         )
+
 
 

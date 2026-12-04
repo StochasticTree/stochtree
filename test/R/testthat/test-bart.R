@@ -1660,3 +1660,43 @@ test_that("Cloglog BART default GFR+MCMC accuracy, chain resets, and JSON warm-s
   expect_lt(max(abs(m_cold$y_hat_train)), 12)
 })
 
+test_that("MCMC grow proposals include all observations when num_threads > 1", {
+  skip_on_cran()
+
+  # Regression test for #459: n = 201 with num_threads = 2 previously processed
+  # two chunks of 100 and skipped row 201 during MCMC grow evaluation.
+  n <- 201
+  X <- matrix(0, nrow = n, ncol = 1)
+  X[n, 1] <- 1
+  y <- 0.1 * sin(seq_len(n))
+  y[n] <- 30
+
+  m1 <- bart(
+    X_train = X,
+    y_train = y,
+    num_gfr = 0,
+    num_burnin = 20,
+    num_mcmc = 10,
+    general_params = list(random_seed = 1, num_threads = 1),
+    mean_forest_params = list(num_trees = 50, min_samples_leaf = 1)
+  )
+  m2 <- bart(
+    X_train = X,
+    y_train = y,
+    num_gfr = 0,
+    num_burnin = 20,
+    num_mcmc = 10,
+    general_params = list(random_seed = 1, num_threads = 2),
+    mean_forest_params = list(num_trees = 50, min_samples_leaf = 1)
+  )
+
+  expect_gt(m1$mean_forests$get_aggregate_split_counts(1)[1], 0)
+  expect_equal(
+    m2$mean_forests$get_aggregate_split_counts(1),
+    m1$mean_forests$get_aggregate_split_counts(1)
+  )
+  expect_equal(m2$y_hat_train, m1$y_hat_train, tolerance = 1e-15)
+  expect_gt(mean(m2$y_hat_train[n, ]), 20)
+})
+
+
