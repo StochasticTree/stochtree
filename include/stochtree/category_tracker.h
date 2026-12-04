@@ -113,22 +113,26 @@ class CategorySampleTracker {
   }
 
   /*! \brief Zero-indexed numeric index that category_id is remapped to internally */
-  inline int32_t CategoryNumber(int category_id) {
-    return category_id_map_[category_id];
+  inline int32_t CategoryNumber(int category_id) const {
+    auto pos = category_id_map_.find(category_id);
+    if (pos == category_id_map_.end()) {
+      Log::Fatal("Category ID %d was not present in the training set", category_id);
+    }
+    return pos->second;
   }
 
   /*! \brief First index of data points contained in node_id */
-  inline data_size_t CategoryBegin(int category_id) {return category_begin_[category_id_map_[category_id]];}
+  inline data_size_t CategoryBegin(int category_id) const {return category_begin_[CategoryNumber(category_id)];}
 
   /*! \brief One past the last index of data points contained in node_id */
-  inline data_size_t CategoryEnd(int category_id) {
-    int32_t id = category_id_map_[category_id];
+  inline data_size_t CategoryEnd(int category_id) const {
+    int32_t id = CategoryNumber(category_id);
     return category_begin_[id] + category_length_[id];
   }
 
   /*! \brief Number of data points contained in node_id */
-  inline data_size_t CategorySize(int category_id) {
-    return category_length_[category_id_map_[category_id]];
+  inline data_size_t CategorySize(int category_id) const {
+    return category_length_[CategoryNumber(category_id)];
   }
 
   /*! \brief Number of total categories stored */
@@ -139,7 +143,7 @@ class CategorySampleTracker {
 
   /*! \brief Data indices for a given node */
   std::vector<data_size_t>& NodeIndices(int category_id) {
-    int32_t id = category_id_map_[category_id];
+    int32_t id = CategoryNumber(category_id);
     return node_index_vector_[id];
   }
   

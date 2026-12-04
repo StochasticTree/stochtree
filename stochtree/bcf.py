@@ -3382,7 +3382,11 @@ class BCFModel:
                 )
 
         # Convert rfx_group_ids to their corresponding array position indices in the random effects parameter sample arrays
-        if rfx_group_ids is not None:
+        if has_rfx and rfx_group_ids is not None:
+            if not np.all(np.isin(rfx_group_ids, self.rfx_container.rfx_group_ids)):
+                raise ValueError(
+                    "All random effect group labels provided in rfx_group_ids must be present in rfx_group_ids_train"
+                )
             rfx_group_id_indices = self.rfx_container.map_group_ids_to_array_indices(
                 rfx_group_ids
             )

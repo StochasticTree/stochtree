@@ -379,7 +379,12 @@ class RandomEffectsContainer:
         result : np.ndarray
             Numpy array with as many rows as observations in `group_labels` and as many columns as samples in the container
         """
-        # TODO: add more runtime checks to handle group labels
+        if hasattr(self, "rfx_group_ids") and not np.all(
+            np.isin(group_labels, self.rfx_group_ids)
+        ):
+            raise ValueError(
+                "All random effect group labels must be present in the training group labels"
+            )
         rfx_dataset = RandomEffectsDataset()
         rfx_dataset.add_group_labels(group_labels)
         rfx_dataset.add_basis(basis)
@@ -431,6 +436,12 @@ class RandomEffectsContainer:
         int
             The position of `group_id` in the parameter sample arrays underlying the random effects container.
         """
+        if hasattr(self, "rfx_group_ids") and not np.isin(
+            group_id, self.rfx_group_ids
+        ):
+            raise ValueError(
+                "All random effect group labels must be present in the training group labels"
+            )
         return self.rfx_label_mapper_cpp.MapGroupIdToArrayIndex(group_id)
 
     def map_group_ids_to_array_indices(self, group_ids: np.ndarray) -> np.ndarray:
@@ -447,6 +458,12 @@ class RandomEffectsContainer:
         np.ndarray
             Numpy array of the position of `group_id` in the parameter sample arrays underlying the random effects container.
         """
+        if hasattr(self, "rfx_group_ids") and not np.all(
+            np.isin(group_ids, self.rfx_group_ids)
+        ):
+            raise ValueError(
+                "All random effect group labels must be present in the training group labels"
+            )
         return self.rfx_label_mapper_cpp.MapMultipleGroupIdsToArrayIndices(group_ids)
 
     def __str__(self) -> str:
