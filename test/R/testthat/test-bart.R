@@ -1912,3 +1912,97 @@ test_that("BART handles logical/1-level categorical columns, non-integer 2-value
     "leaf_basis_test must be provided"
   )
 })
+
+test_that("BART cloglog preserves caller class label offset and probit handles extreme eta", {
+  skip_on_cran()
+
+  # 1. cloglog-class-label-offset (#461): 0-based ordinal (0,1,2) and 1-based binary (1,2)
+  n <- 90
+  x0 <- seq(0.01, 0.99, length.out = n)
+  X <- cbind(x0, sin(2 * pi * x0))
+  y_ord0 <- ifelse(x0 < 1 / 3, 0, ifelse(x0 < 2 / 3, 1, 2))
+  y_bin1 <- as.numeric(y_ord0 > 0) + 1
+
+  specs <- list(
+    list(outcome = "ordinal", y = y_ord0, vals = c(0, 1, 2)),
+    list(outcome = "ordinal", y = y_ord0 + 1, vals = c(1, 2, 3)),
+    list(outcome = "binary", y = y_bin1 - 1, vals = c(0, 1)),
+    list(outcome = "binary", y = y_bin1, vals = c(1, 2))
+  )
+  for (spec in specs) {
+    m <- bart(
+      X_train = X,
+      y_train = spec$y,
+      num_gfr = 5,
+      num_burnin = 10,
+      num_mcmc = 15,
+      general_params = list(
+        random_seed = 1,
+        outcome_model = OutcomeModel(outcome = spec$outcome, link = "cloglog")
+      ),
+      mean_forest_params = list(num_trees = 25)
+    )
+    classes <- predict(m, X = X, terms = "y_hat", scale = "class")
+    set.seed(7)
+    ppd <- sampleBARTPosteriorPredictive(m, X = X, num_draws_per_sample = 2)
+    expect_true(all(unique(as.vector(classes)) %in% spec$vals))
+    expect_true(all(unique(as.vector(ppd)) %in% spec$vals))
+    expect_gt(mean(sweep(classes, 1, spec$y, "==")), 0.85)
+
+    # JSON round-trip (single and combined) preserves cloglog_min_label
+    js <- saveBARTModelToJsonString(m)
+    m_rt <- createBARTModelFromJsonString(js)
+    expect_equal(predict(m_rt, X = X, terms = "y_hat", scale = "class"), classes)
+    m_comb <- createBARTModelFromCombinedJsonString(list(js))
+    expect_equal(predict(m_comb, X = X, terms = "y_hat", scale = "class"), classes)
+  }
+
+  # 2. Direct unit tests of sampleProbitLatent on moderate and extreme eta
+  set.seed(42)
+  m_draws <- 20000
+  cases <- list(
+    list(y = 1, eta = -1.2, w = NULL),
+    list(y = 1, eta = 0.8, w = 2.5),
+    list(y = 0, eta = 1.3, w = NULL),
+    list(y = 0, eta = -0.6, w = 0.5)
+  )
+  for (cs in cases) {
+    sigma <- if (is.null(cs$w)) 1.0 else 1.0 / sqrt(cs$w)
+    alpha <- -cs$eta / sigma
+    w_vec <- if (is.null(cs$w)) NULL else rep(cs$w, m_draws)
+    z_draws <- sampleProbitLatent(rep(cs$y, m_draws), rep(cs$eta, m_draws), w_vec)
+    if (cs$y == 1) {
+      expect_true(all(z_draws > 0))
+      lam <- dnorm(alpha) / pnorm(alpha, lower.tail = FALSE)
+      expected_mean <- cs$eta + sigma * lam
+      expected_var <- (sigma^2) * (1 + alpha * lam - lam^2)
+    } else {
+      expect_true(all(z_draws < 0))
+      lam <- dnorm(alpha) / pnorm(alpha)
+      expected_mean <- cs$eta - sigma * lam
+      expected_var <- (sigma^2) * (1 - alpha * lam - lam^2)
+    }
+    expect_lt(abs(mean(z_draws) - expected_mean), 0.03)
+    expect_lt(abs(var(z_draws) - expected_var), 0.03)
+  }
+
+  # Extreme tails (|eta| = 20 and 50) + zero-weight passthrough
+  y_ext <- c(rep(1, 1000), rep(0, 1000), rep(1, 1000), rep(0, 1000))
+  eta_ext <- c(rep(-20, 1000), rep(20, 1000), rep(-50, 1000), rep(50, 1000))
+  z_ext <- sampleProbitLatent(y_ext, eta_ext)
+  expect_true(all(is.finite(z_ext)))
+  expect_true(all(z_ext[y_ext == 1] > 0))
+  expect_true(all(z_ext[y_ext == 0] < 0))
+  expect_gt(mean(z_ext[1:1000]), 0.04)
+  expect_lt(mean(z_ext[1:1000]), 0.06)
+  expect_gt(mean(z_ext[1001:2000]), -0.06)
+  expect_lt(mean(z_ext[1001:2000]), -0.04)
+  expect_gt(mean(z_ext[2001:3000]), 0.015)
+  expect_lt(mean(z_ext[2001:3000]), 0.025)
+  expect_gt(mean(z_ext[3001:4000]), -0.025)
+  expect_lt(mean(z_ext[3001:4000]), -0.015)
+  expect_equal(
+    sampleProbitLatent(c(0, 1), c(12.5, -12.5), c(0, 0)),
+    c(12.5, -12.5)
+  )
+})

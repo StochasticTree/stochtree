@@ -37,6 +37,7 @@ from .utils import (
     _get_stochtree_version,
     _infer_stochtree_version,
     _posterior_predictive_heuristic_multiplier,
+    _sample_probit_latent,
     _standardize_keep_drop_vars,
     _summarize_interval,
 )
@@ -1039,8 +1040,9 @@ class BARTModel:
             self.y_bar = 0
             self.y_std = 1
 
-            # Remap outcomes to start from 0
-            resid_train = y_train - np.min(unique_outcomes)
+            # Remap outcomes to start from 0 and record caller's minimum label
+            cloglog_min_label = int(np.min(unique_outcomes))
+            resid_train = y_train - cloglog_min_label
             cloglog_num_categories = int(np.max(resid_train)) + 1
             if (
                 has_prev_model
@@ -1495,45 +1497,14 @@ class BARTModel:
                             outcome_pred = outcome_pred + rfx_pred
                         # Full probit-scale predictor: forest learns z - y_bar, so add y_bar back
                         eta_pred = outcome_pred + self.y_bar
-                        if observation_weights is not None:
-                            w_pos = observation_weights_ > 0
-                            y0_mask = (y_train[:, 0] == 0) & w_pos
-                            y1_mask = (y_train[:, 0] == 1) & w_pos
-                            mu0 = eta_pred[y0_mask]
-                            mu1 = eta_pred[y1_mask]
-                            sqrt_w0 = np.sqrt(observation_weights_[y0_mask])
-                            sqrt_w1 = np.sqrt(observation_weights_[y1_mask])
-                            u0 = self.rng.uniform(
-                                low=0.0,
-                                high=norm.cdf(-mu0 * sqrt_w0),
-                                size=np.sum(y0_mask),
-                            )
-                            u1 = self.rng.uniform(
-                                low=norm.cdf(-mu1 * sqrt_w1),
-                                high=1.0,
-                                size=np.sum(y1_mask),
-                            )
-                            resid_train[y0_mask, 0] = mu0 + norm.ppf(u0) / sqrt_w0
-                            resid_train[y1_mask, 0] = mu1 + norm.ppf(u1) / sqrt_w1
-                            if not np.all(w_pos):
-                                resid_train[~w_pos, 0] = eta_pred[~w_pos]
-                        else:
-                            mu0 = eta_pred[y_train[:, 0] == 0]
-                            mu1 = eta_pred[y_train[:, 0] == 1]
-                            n0 = np.sum(y_train[:, 0] == 0)
-                            n1 = np.sum(y_train[:, 0] == 1)
-                            u0 = self.rng.uniform(
-                                low=0.0,
-                                high=norm.cdf(0 - mu0),
-                                size=n0,
-                            )
-                            u1 = self.rng.uniform(
-                                low=norm.cdf(0 - mu1),
-                                high=1.0,
-                                size=n1,
-                            )
-                            resid_train[y_train[:, 0] == 0, 0] = mu0 + norm.ppf(u0)
-                            resid_train[y_train[:, 0] == 1, 0] = mu1 + norm.ppf(u1)
+                        resid_train[:, 0] = _sample_probit_latent(
+                            y_train,
+                            eta_pred,
+                            self.rng,
+                            observation_weights_
+                            if observation_weights is not None
+                            else None,
+                        )
 
                         # Update outcome: center z by y_bar before passing to forest
                         new_outcome = (
@@ -1873,45 +1844,14 @@ class BARTModel:
                                 outcome_pred = outcome_pred + rfx_pred
                             # Full probit-scale predictor: forest learns z - y_bar, so add y_bar back
                             eta_pred = outcome_pred + self.y_bar
-                            if observation_weights is not None:
-                                w_pos = observation_weights_ > 0
-                                y0_mask = (y_train[:, 0] == 0) & w_pos
-                                y1_mask = (y_train[:, 0] == 1) & w_pos
-                                mu0 = eta_pred[y0_mask]
-                                mu1 = eta_pred[y1_mask]
-                                sqrt_w0 = np.sqrt(observation_weights_[y0_mask])
-                                sqrt_w1 = np.sqrt(observation_weights_[y1_mask])
-                                u0 = self.rng.uniform(
-                                    low=0.0,
-                                    high=norm.cdf(-mu0 * sqrt_w0),
-                                    size=np.sum(y0_mask),
-                                )
-                                u1 = self.rng.uniform(
-                                    low=norm.cdf(-mu1 * sqrt_w1),
-                                    high=1.0,
-                                    size=np.sum(y1_mask),
-                                )
-                                resid_train[y0_mask, 0] = mu0 + norm.ppf(u0) / sqrt_w0
-                                resid_train[y1_mask, 0] = mu1 + norm.ppf(u1) / sqrt_w1
-                                if not np.all(w_pos):
-                                    resid_train[~w_pos, 0] = eta_pred[~w_pos]
-                            else:
-                                mu0 = eta_pred[y_train[:, 0] == 0]
-                                mu1 = eta_pred[y_train[:, 0] == 1]
-                                n0 = np.sum(y_train[:, 0] == 0)
-                                n1 = np.sum(y_train[:, 0] == 1)
-                                u0 = self.rng.uniform(
-                                    low=0.0,
-                                    high=norm.cdf(0 - mu0),
-                                    size=n0,
-                                )
-                                u1 = self.rng.uniform(
-                                    low=norm.cdf(0 - mu1),
-                                    high=1.0,
-                                    size=n1,
-                                )
-                                resid_train[y_train[:, 0] == 0, 0] = mu0 + norm.ppf(u0)
-                                resid_train[y_train[:, 0] == 1, 0] = mu1 + norm.ppf(u1)
+                            resid_train[:, 0] = _sample_probit_latent(
+                                y_train,
+                                eta_pred,
+                                self.rng,
+                                observation_weights_
+                                if observation_weights is not None
+                                else None,
+                            )
 
                             # Update outcome: center z by y_bar before passing to forest
                             new_outcome = (
@@ -2048,9 +1988,10 @@ class BARTModel:
                 cloglog_cutpoint_samples = cloglog_cutpoint_samples[:, num_gfr:]
             self.num_samples -= num_gfr
 
-        # Store cloglog results (cutpoints only for ordinal, num_categories always)
+        # Store cloglog results (cutpoints only for ordinal, num_categories and min_label always)
         if link_is_cloglog:
             self.cloglog_num_categories = cloglog_num_categories
+            self.cloglog_min_label = cloglog_min_label
             if not outcome_is_binary:
                 self.cloglog_cutpoint_samples = cloglog_cutpoint_samples
 
@@ -2478,7 +2419,11 @@ class BARTModel:
             if is_ordinal_cloglog:
                 # For each (obs, sample), pick category with highest probability
                 # y_hat is (n_obs, n_categories, n_samples)
-                y_hat = np.argmax(y_hat, axis=1) + 1  # 1-indexed classes
+                min_label = getattr(self, "cloglog_min_label", 1)
+                y_hat = np.argmax(y_hat, axis=1) + min_label
+            elif is_binary_cloglog:
+                min_label = getattr(self, "cloglog_min_label", 0)
+                y_hat = np.where(y_hat < 0.5, 0, 1) + min_label
             else:
                 y_hat = np.where(y_hat < 0.5, 0, 1)
 
@@ -2998,6 +2943,8 @@ class BARTModel:
             # Repeat each (observation, sample) probability for multiple draws per sample
             probs_repeated = np.repeat(bart_preds.ravel(), ppd_draw_multiplier)
             ppd_vector = np.random.binomial(n=1, p=probs_repeated)
+            if is_binary_cloglog:
+                ppd_vector = ppd_vector + getattr(self, "cloglog_min_label", 0)
 
             # Reshape data
             if ppd_draw_multiplier > 1:
@@ -3035,7 +2982,8 @@ class BARTModel:
                 (num_observations, num_posterior_draws, ppd_draw_multiplier),
                 dtype=int,
             )
-            categories = np.arange(1, num_categories + 1)
+            min_label = getattr(self, "cloglog_min_label", 1)
+            categories = np.arange(num_categories) + min_label
             for i in range(num_observations):
                 for s in range(num_posterior_draws):
                     probs = bart_preds[i, :, s]
@@ -3119,9 +3067,17 @@ class BARTModel:
                 "sigma2_leaf_samples", self.leaf_scale_samples, "parameters"
             )
 
-        # Add cloglog parameters (num_categories always, cutpoints only for ordinal)
+        # Add cloglog parameters (num_categories and min_label always, cutpoints only for ordinal)
         if self.outcome_model.link == "cloglog":
             bart_json.add_integer("cloglog_num_categories", self.cloglog_num_categories)
+            bart_json.add_integer(
+                "cloglog_min_label",
+                getattr(
+                    self,
+                    "cloglog_min_label",
+                    1 if self.outcome_model.outcome == "ordinal" else 0,
+                ),
+            )
             if self.outcome_model.outcome == "ordinal":
                 for i in range(self.cloglog_num_categories - 1):
                     bart_json.add_numeric_vector(
@@ -3276,11 +3232,17 @@ class BARTModel:
                 "sigma2_leaf_samples", "parameters"
             )
 
-        # Unpack cloglog parameters (num_categories always, cutpoints only for ordinal)
+        # Unpack cloglog parameters (num_categories and min_label always, cutpoints only for ordinal)
         if self.outcome_model.link == "cloglog":
             self.cloglog_num_categories = bart_json.get_integer(
                 "cloglog_num_categories"
             )
+            if "cloglog_min_label" in _raw:
+                self.cloglog_min_label = bart_json.get_integer("cloglog_min_label")
+            else:
+                self.cloglog_min_label = (
+                    1 if self.outcome_model.outcome == "ordinal" else 0
+                )
             if self.outcome_model.outcome == "ordinal":
                 self.cloglog_cutpoint_samples = np.full(
                     (self.cloglog_num_categories - 1, self.num_samples), np.nan
@@ -3511,11 +3473,19 @@ class BARTModel:
                         leaf_scale_samples,
                     ))
 
-        # Unpack cloglog parameters (num_categories always, cutpoints only for ordinal)
+        # Unpack cloglog parameters (num_categories and min_label always, cutpoints only for ordinal)
         if self.outcome_model.link == "cloglog":
             self.cloglog_num_categories = json_object_default.get_integer(
                 "cloglog_num_categories"
             )
+            if "cloglog_min_label" in _raw:
+                self.cloglog_min_label = json_object_default.get_integer(
+                    "cloglog_min_label"
+                )
+            else:
+                self.cloglog_min_label = (
+                    1 if self.outcome_model.outcome == "ordinal" else 0
+                )
             if self.outcome_model.outcome == "ordinal":
                 for i in range(len(json_object_list)):
                     num_samples_i = json_object_list[i].get_integer("num_samples")

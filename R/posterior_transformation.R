@@ -900,6 +900,14 @@ sampleBARTPosteriorPredictive <- function(
       num_posterior_draws *
       num_observations
     ppd_vector <- rbinom(num_ppd_draws, size = 1, prob = bart_preds)
+    if (is_binary_cloglog) {
+      cloglog_min_label <- if (!is.null(model_object$model_params$cloglog_min_label)) {
+        as.integer(model_object$model_params$cloglog_min_label)
+      } else {
+        0L
+      }
+      ppd_vector <- ppd_vector + cloglog_min_label
+    }
 
     # Reshape data
     if (ppd_draw_multiplier > 1) {
@@ -928,6 +936,12 @@ sampleBARTPosteriorPredictive <- function(
 
     # Sample from the posterior predictive distribution
     num_categories <- model_object$model_params$cloglog_num_categories
+    cloglog_min_label <- if (!is.null(model_object$model_params$cloglog_min_label)) {
+      as.integer(model_object$model_params$cloglog_min_label)
+    } else {
+      1L
+    }
+    categories <- seq.int(0L, num_categories - 1L) + cloglog_min_label
     num_posterior_draws <- model_object$model_params$num_samples
     num_observations <- nrow(X)
     if (is.null(num_draws_per_sample)) {
@@ -939,7 +953,7 @@ sampleBARTPosteriorPredictive <- function(
       ppd_draw_multiplier <- num_draws_per_sample
     }
     ppd_vector <- apply(bart_preds, c(1, 3), function(x) {
-      sample(1:num_categories, ppd_draw_multiplier, replace = T, prob = x)
+      sample(categories, ppd_draw_multiplier, replace = T, prob = x)
     })
 
     # Reshape data
@@ -1567,4 +1581,36 @@ validate_bcf_term <- function(term) {
       "'term' must be one of 'prognostic_function', 'mu', 'cate', 'tau', 'variance_forest', 'rfx', 'y_hat', or 'all' for bcfmodel objects"
     )
   }
+}
+
+sampleProbitLatent <- function(y, eta, observation_weights = NULL) {
+  y_vec <- as.numeric(y)
+  eta_vec <- as.numeric(eta)
+  z <- numeric(length(eta_vec))
+  if (!is.null(observation_weights)) {
+    w_pos <- observation_weights > 0
+    y0_mask <- (y_vec == 0) & w_pos
+    y1_mask <- (y_vec == 1) & w_pos
+    mu0 <- eta_vec[y0_mask]
+    mu1 <- eta_vec[y1_mask]
+    sqrt_w0 <- sqrt(observation_weights[y0_mask])
+    sqrt_w1 <- sqrt(observation_weights[y1_mask])
+    log_p0 <- pnorm(-mu0 * sqrt_w0, log.p = TRUE) + log(runif(length(mu0)))
+    log_p1 <- pnorm(mu1 * sqrt_w1, log.p = TRUE) + log(runif(length(mu1)))
+    z[y0_mask] <- mu0 + qnorm(log_p0, log.p = TRUE) / sqrt_w0
+    z[y1_mask] <- mu1 - qnorm(log_p1, log.p = TRUE) / sqrt_w1
+    if (!all(w_pos)) {
+      z[!w_pos] <- eta_vec[!w_pos]
+    }
+  } else {
+    y0_mask <- y_vec == 0
+    y1_mask <- y_vec == 1
+    mu0 <- eta_vec[y0_mask]
+    mu1 <- eta_vec[y1_mask]
+    log_p0 <- pnorm(-mu0, log.p = TRUE) + log(runif(length(mu0)))
+    log_p1 <- pnorm(mu1, log.p = TRUE) + log(runif(length(mu1)))
+    z[y0_mask] <- mu0 + qnorm(log_p0, log.p = TRUE)
+    z[y1_mask] <- mu1 - qnorm(log_p1, log.p = TRUE)
+  }
+  return(z)
 }

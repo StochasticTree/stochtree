@@ -1821,3 +1821,63 @@ class TestBCFBooleanTreatment:
             treatment_effect_forest_params={"num_trees": 5},
         )
         assert m_pi_none.is_sampled()
+
+    def test_bcf_probit_tau0_and_cloglog_rejection(self):
+        import pytest
+        from stochtree import OutcomeModel
+
+        rng = np.random.default_rng(42)
+        n = 400
+        X = rng.uniform(-1.0, 1.0, size=(n, 2))
+        Z = rng.binomial(1, 0.5, size=n).astype(float)
+        pi = np.full(n, 0.5)
+        # Probit DGP with no treatment effect heterogeneity on the probit scale (tau = +1.4)
+        latent = -0.5 + 0.4 * X[:, 0] + 1.4 * Z + rng.standard_normal(n)
+        y = (latent > 0.0).astype(float)
+
+        # 1. cloglog-rfx-bcf (#461): BCFModel rejects cloglog link cleanly
+        for outcome_type in ("binary", "ordinal"):
+            with pytest.raises(ValueError, match="cloglog"):
+                BCFModel().sample(
+                    X_train=X[:30],
+                    Z_train=Z[:30],
+                    y_train=y[:30],
+                    propensity_train=pi[:30],
+                    num_gfr=2,
+                    num_mcmc=2,
+                    general_params={
+                        "outcome_model": OutcomeModel(
+                            outcome=outcome_type, link="cloglog"
+                        )
+                    },
+                )
+
+        # 2. bcf-probit-tau0 (#461): with tight tau(X) prior, tau_0 recovers the +1.4 probit effect
+        m_probit = BCFModel()
+        m_probit.sample(
+            X_train=X,
+            Z_train=Z,
+            y_train=y,
+            propensity_train=pi,
+            num_gfr=5,
+            num_burnin=60,
+            num_mcmc=60,
+            general_params={
+                "random_seed": 1,
+                "propensity_covariate": "none",
+                "adaptive_coding": False,
+                "outcome_model": OutcomeModel(outcome="binary", link="probit"),
+            },
+            prognostic_forest_params={"num_trees": 15},
+            treatment_effect_forest_params={
+                "num_trees": 5,
+                "sample_intercept": True,
+                "sample_sigma2_leaf": False,
+                "sigma2_leaf_init": 1e-6,
+            },
+        )
+        # Before fix, tau_0_samples collapsed near 0 (~0.05); with fix, concentrates around +1.4
+        tau_0_mean = float(m_probit.tau_0_samples[0].mean())
+        tau_hat_mean = float(m_probit.tau_hat_train.mean())
+        assert 1.0 < tau_0_mean < 1.8
+        assert 1.0 < tau_hat_mean < 1.8

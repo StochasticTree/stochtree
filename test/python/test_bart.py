@@ -2604,3 +2604,109 @@ class TestBARTCloglog:
 
 
 
+    def test_cloglog_class_label_offset_and_probit_extreme_eta(self):
+        import json
+
+        # 1. cloglog-class-label-offset (#461): 0-based ordinal (0,1,2) and 1-based binary (1,2)
+        n = 90
+        x0 = np.linspace(0.01, 0.99, n)
+        X = np.column_stack([x0, np.sin(2.0 * np.pi * x0)])
+        y_ord0 = np.digitize(x0, [1.0 / 3.0, 2.0 / 3.0]).astype(float)  # 0, 1, 2
+        y_bin1 = ((y_ord0 > 0).astype(float) + 1.0)  # 1, 2
+
+        for outcome_type, y_vec, expected_vals in (
+            ("ordinal", y_ord0, [0, 1, 2]),
+            ("ordinal", y_ord0 + 1.0, [1, 2, 3]),
+            ("binary", y_bin1 - 1.0, [0, 1]),
+            ("binary", y_bin1, [1, 2]),
+        ):
+            m = BARTModel()
+            m.sample(
+                X_train=X,
+                y_train=y_vec,
+                num_gfr=5,
+                num_burnin=10,
+                num_mcmc=15,
+                general_params={
+                    "random_seed": 1,
+                    "outcome_model": OutcomeModel(outcome=outcome_type, link="cloglog"),
+                },
+                mean_forest_params={"num_trees": 25},
+            )
+            classes = m.predict(X=X, terms="y_hat", scale="class")
+            np.random.seed(7)
+            ppd = m.sample_posterior_predictive(X=X, num_draws_per_sample=2)
+            assert set(np.unique(classes).tolist()).issubset(set(expected_vals))
+            assert set(np.unique(ppd).tolist()).issubset(set(expected_vals))
+            assert float(np.mean(classes == y_vec[:, None])) > 0.85
+
+            # JSON round-trip (single and string-list) preserves cloglog_min_label
+            js = m.to_json()
+            m_rt = BARTModel()
+            m_rt.from_json(js)
+            np.testing.assert_array_equal(
+                m_rt.predict(X=X, terms="y_hat", scale="class"), classes
+            )
+            m_list = BARTModel()
+            m_list.from_json_string_list([js])
+            np.testing.assert_array_equal(
+                m_list.predict(X=X, terms="y_hat", scale="class"), classes
+            )
+
+            # Backward compatibility when cloglog_min_label is absent from legacy JSON
+            raw = json.loads(js)
+            del raw["cloglog_min_label"]
+            m_legacy = BARTModel()
+            m_legacy.from_json(json.dumps(raw))
+            assert m_legacy.cloglog_min_label == (1 if outcome_type == "ordinal" else 0)
+
+        # 2. Direct unit tests of _sample_probit_latent on moderate and extreme eta
+        from scipy.stats import norm
+        from stochtree.utils import _sample_probit_latent
+
+        rng_prob = np.random.default_rng(42)
+        m_draws = 20000
+        for y_val, eta_val, w_val in (
+            (1.0, -1.2, None),
+            (1.0, 0.8, 2.5),
+            (0.0, 1.3, None),
+            (0.0, -0.6, 0.5),
+        ):
+            sigma = 1.0 if w_val is None else 1.0 / np.sqrt(w_val)
+            alpha = -eta_val / sigma
+            y_arr = np.full(m_draws, y_val)
+            eta_arr = np.full(m_draws, eta_val)
+            w_arr = None if w_val is None else np.full(m_draws, w_val)
+            z_draws = _sample_probit_latent(y_arr, eta_arr, rng_prob, w_arr)
+            if y_val == 1.0:
+                assert np.all(z_draws > 0.0)
+                lam = norm.pdf(alpha) / norm.sf(alpha)
+                expected_mean = eta_val + sigma * lam
+                expected_var = (sigma**2) * (1.0 + alpha * lam - lam**2)
+            else:
+                assert np.all(z_draws < 0.0)
+                lam = norm.pdf(alpha) / norm.cdf(alpha)
+                expected_mean = eta_val - sigma * lam
+                expected_var = (sigma**2) * (1.0 - alpha * lam - lam**2)
+            assert abs(z_draws.mean() - expected_mean) < 0.03
+            assert abs(z_draws.var() - expected_var) < 0.03
+
+        # Extreme tails (|eta| = 20 and 50) + zero-weight passthrough
+        y_ext = np.array([1.0] * 1000 + [0.0] * 1000 + [1.0] * 1000 + [0.0] * 1000)
+        eta_ext = np.array([-20.0] * 1000 + [20.0] * 1000 + [-50.0] * 1000 + [50.0] * 1000)
+        z_ext = _sample_probit_latent(y_ext, eta_ext, rng_prob)
+        assert np.all(np.isfinite(z_ext))
+        assert np.all(z_ext[y_ext == 1.0] > 0.0)
+        assert np.all(z_ext[y_ext == 0.0] < 0.0)
+        assert 0.04 < z_ext[:1000].mean() < 0.06
+        assert -0.06 < z_ext[1000:2000].mean() < -0.04
+        assert 0.015 < z_ext[2000:3000].mean() < 0.025
+        assert -0.025 < z_ext[3000:].mean() < -0.015
+
+        z_zero_w = _sample_probit_latent(
+            np.array([0.0, 1.0]),
+            np.array([12.5, -12.5]),
+            rng_prob,
+            observation_weights=np.array([0.0, 0.0]),
+        )
+        np.testing.assert_array_equal(z_zero_w, np.array([12.5, -12.5]))

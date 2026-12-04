@@ -1,4 +1,4 @@
-from typing import Union, Tuple
+from typing import Optional, Union, Tuple
 import json
 import math
 
@@ -622,3 +622,45 @@ def _standardize_keep_drop_vars(
             )
     else:
         return list(range(num_cols))
+
+
+def _sample_probit_latent(
+    y: np.ndarray,
+    eta: np.ndarray,
+    rng: np.random.Generator,
+    observation_weights: Optional[np.ndarray] = None,
+) -> np.ndarray:
+    """Sample Albert-Chib latent probit outcomes z | y, eta in log-probability space."""
+    from scipy.special import log_ndtr, ndtri_exp
+
+    y_flat = np.asarray(y).reshape(-1)
+    eta_flat = np.asarray(eta, dtype=float).reshape(-1)
+    z = np.empty_like(eta_flat)
+    u_min = np.finfo(float).tiny
+
+    if observation_weights is not None:
+        w = np.asarray(observation_weights, dtype=float).reshape(-1)
+        w_pos = w > 0
+        y0_mask = (y_flat == 0) & w_pos
+        y1_mask = (y_flat == 1) & w_pos
+        mu0 = eta_flat[y0_mask]
+        mu1 = eta_flat[y1_mask]
+        sqrt_w0 = np.sqrt(w[y0_mask])
+        sqrt_w1 = np.sqrt(w[y1_mask])
+        u0 = rng.uniform(low=u_min, high=1.0, size=mu0.size)
+        u1 = rng.uniform(low=u_min, high=1.0, size=mu1.size)
+        z[y0_mask] = mu0 + ndtri_exp(log_ndtr(-mu0 * sqrt_w0) + np.log(u0)) / sqrt_w0
+        z[y1_mask] = mu1 - ndtri_exp(log_ndtr(mu1 * sqrt_w1) + np.log(u1)) / sqrt_w1
+        if not np.all(w_pos):
+            z[~w_pos] = eta_flat[~w_pos]
+    else:
+        y0_mask = y_flat == 0
+        y1_mask = y_flat == 1
+        mu0 = eta_flat[y0_mask]
+        mu1 = eta_flat[y1_mask]
+        u0 = rng.uniform(low=u_min, high=1.0, size=mu0.size)
+        u1 = rng.uniform(low=u_min, high=1.0, size=mu1.size)
+        z[y0_mask] = mu0 + ndtri_exp(log_ndtr(-mu0) + np.log(u0))
+        z[y1_mask] = mu1 - ndtri_exp(log_ndtr(mu1) + np.log(u1))
+
+    return z

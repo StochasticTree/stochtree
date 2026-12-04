@@ -486,6 +486,9 @@ bcf <- function(
       outcome_model$link
     ))
   }
+  if (link_is_cloglog) {
+    stop("bcf() does not currently support the cloglog link")
+  }
 
   # Handle random effects specification
   if (!is.character(rfx_model_spec)) {
@@ -2005,6 +2008,10 @@ bcf <- function(
           forest_dataset_train
         )
         outcome_pred <- mu_forest_pred + tau_forest_pred
+        if (sample_tau_0) {
+          outcome_pred <- outcome_pred +
+            as.numeric(as.matrix(tau_basis_train) %*% matrix(tau_0, ncol = 1))
+        }
         if (has_rfx) {
           rfx_pred <- rfx_model$predict(
             rfx_dataset_train,
@@ -2013,29 +2020,11 @@ bcf <- function(
           outcome_pred <- outcome_pred + rfx_pred
         }
         eta_pred <- outcome_pred + y_bar_train
-        if (!is.null(observation_weights)) {
-          w_pos <- observation_weights > 0
-          y0_mask <- (y_train == 0) & w_pos
-          y1_mask <- (y_train == 1) & w_pos
-          mu0 <- eta_pred[y0_mask]
-          mu1 <- eta_pred[y1_mask]
-          sqrt_w0 <- sqrt(observation_weights[y0_mask])
-          sqrt_w1 <- sqrt(observation_weights[y1_mask])
-          u0 <- runif(sum(y0_mask), 0, pnorm(-mu0 * sqrt_w0))
-          u1 <- runif(sum(y1_mask), pnorm(-mu1 * sqrt_w1), 1)
-          resid_train[y0_mask] <- mu0 + qnorm(u0) / sqrt_w0
-          resid_train[y1_mask] <- mu1 + qnorm(u1) / sqrt_w1
-          if (!all(w_pos)) {
-            resid_train[!w_pos] <- eta_pred[!w_pos]
-          }
-        } else {
-          mu0 <- eta_pred[y_train == 0]
-          mu1 <- eta_pred[y_train == 1]
-          u0 <- runif(sum(y_train == 0), 0, pnorm(0 - mu0))
-          u1 <- runif(sum(y_train == 1), pnorm(0 - mu1), 1)
-          resid_train[y_train == 0] <- mu0 + qnorm(u0)
-          resid_train[y_train == 1] <- mu1 + qnorm(u1)
-        }
+        resid_train[] <- sampleProbitLatent(
+          y_train,
+          eta_pred,
+          observation_weights
+        )
 
         # Update outcome: center z by y_bar_train before passing to forests
         outcome_train$update_data(resid_train - y_bar_train - outcome_pred)
@@ -2825,6 +2814,10 @@ bcf <- function(
             forest_dataset_train
           )
           outcome_pred <- mu_forest_pred + tau_forest_pred
+          if (sample_tau_0) {
+            outcome_pred <- outcome_pred +
+              as.numeric(as.matrix(tau_basis_train) %*% matrix(tau_0, ncol = 1))
+          }
           if (has_rfx) {
             rfx_pred <- rfx_model$predict(
               rfx_dataset_train,
@@ -2833,29 +2826,11 @@ bcf <- function(
             outcome_pred <- outcome_pred + rfx_pred
           }
           eta_pred <- outcome_pred + y_bar_train
-          if (!is.null(observation_weights)) {
-            w_pos <- observation_weights > 0
-            y0_mask <- (y_train == 0) & w_pos
-            y1_mask <- (y_train == 1) & w_pos
-            mu0 <- eta_pred[y0_mask]
-            mu1 <- eta_pred[y1_mask]
-            sqrt_w0 <- sqrt(observation_weights[y0_mask])
-            sqrt_w1 <- sqrt(observation_weights[y1_mask])
-            u0 <- runif(sum(y0_mask), 0, pnorm(-mu0 * sqrt_w0))
-            u1 <- runif(sum(y1_mask), pnorm(-mu1 * sqrt_w1), 1)
-            resid_train[y0_mask] <- mu0 + qnorm(u0) / sqrt_w0
-            resid_train[y1_mask] <- mu1 + qnorm(u1) / sqrt_w1
-            if (!all(w_pos)) {
-              resid_train[!w_pos] <- eta_pred[!w_pos]
-            }
-          } else {
-            mu0 <- eta_pred[y_train == 0]
-            mu1 <- eta_pred[y_train == 1]
-            u0 <- runif(sum(y_train == 0), 0, pnorm(0 - mu0))
-            u1 <- runif(sum(y_train == 1), pnorm(0 - mu1), 1)
-            resid_train[y_train == 0] <- mu0 + qnorm(u0)
-            resid_train[y_train == 1] <- mu1 + qnorm(u1)
-          }
+          resid_train[] <- sampleProbitLatent(
+            y_train,
+            eta_pred,
+            observation_weights
+          )
 
           # Update outcome: center z by y_bar_train before passing to forests
           outcome_train$update_data(resid_train - y_bar_train - outcome_pred)
