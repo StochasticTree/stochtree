@@ -326,9 +326,10 @@ void CloglogOrdinalLeafModel::SampleLeafParameters(ForestDataset& dataset, Fores
     node_rate = PosteriorParameterRate(node_suff_stat, global_variance);
 
     // Draw from log-gamma dist(node_shape, node_rate) and set the leaf parameter with each draw
-    // std::gamma_distribution<double> gamma_dist_(node_shape, 1.);
-    // node_mu = -std::log(gamma_sample / node_rate);
-    double gamma_sample = gamma_sampler_.Sample(node_shape, node_rate, gen);
+    double gamma_sample = std::clamp(
+        gamma_sampler_.Sample(node_shape, node_rate, gen),
+        std::numeric_limits<double>::min(),
+        std::numeric_limits<double>::max());
     node_mu = std::log(gamma_sample);
     tree->SetLeaf(leaf_id, node_mu);
   }

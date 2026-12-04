@@ -5,7 +5,11 @@ from sklearn.model_selection import train_test_split
 
 from stochtree import (
     BARTModel,
+    Dataset,
     Forest,
+    ForestModelConfig,
+    ForestSampler,
+    GlobalModelConfig,
     GlobalVarianceModel,
     LeafVarianceModel,
     OutcomeModel,
@@ -2013,5 +2017,236 @@ class TestBARTKeepDropVars:
         )
         assert not m_dup.forest_container_mean.is_leaf_node(0, 0, 0)
         assert m_dup.forest_container_mean.node_split_threshold(0, 0, 0) == unique_vals[73]
+
+
+class TestBARTCloglog:
+    @staticmethod
+    def _simulate_cloglog_data(n: int, seed: int = 0):
+        rng = np.random.default_rng(seed)
+        X = rng.uniform(0.0, 1.0, size=(n, 3))
+        lam = 1.5 * np.sin(2.0 * np.pi * X[:, 0]) + X[:, 1] - 0.5
+        s0 = np.exp(-np.exp(lam))
+        p0 = 1.0 - s0
+        s1 = np.exp(-np.exp(lam + 0.5))
+        p1 = s0 * (1.0 - s1)
+        p2 = s0 * s1
+
+        y_bin = (rng.uniform(size=n) > p0).astype(float)
+        u_ord = rng.uniform(size=n)
+        y_ord = np.where(u_ord < p0, 0.0, np.where(u_ord < p0 + p1, 1.0, 2.0))
+        return X, lam, p0, p1, p2, y_bin, y_ord
+
+    def test_cloglog_default_gfr_mcmc_accuracy(self):
+        X, _, p0, _, _, y_bin, y_ord = self._simulate_cloglog_data(n=1000, seed=0)
+
+        # Binary cloglog (#445 reproducer)
+        m_bin = BARTModel()
+        m_bin.sample(
+            X_train=X,
+            y_train=y_bin,
+            num_gfr=5,
+            num_burnin=0,
+            num_mcmc=20,
+            general_params={
+                "outcome_model": OutcomeModel(outcome="binary", link="cloglog"),
+                "random_seed": 1,
+            },
+        )
+        assert np.all(np.isfinite(m_bin.y_hat_train))
+        assert np.max(np.abs(m_bin.y_hat_train)) < 15.0
+        prob_bin = m_bin.predict(X=X, type="mean", terms="y_hat", scale="probability")
+        assert np.all(np.isfinite(prob_bin))
+        rmse_bin = float(np.sqrt(np.mean(((1.0 - prob_bin) - p0) ** 2)))
+        assert rmse_bin < 0.16
+
+        # 3-category ordinal cloglog
+        m_ord = BARTModel()
+        m_ord.sample(
+            X_train=X,
+            y_train=y_ord,
+            num_gfr=5,
+            num_burnin=0,
+            num_mcmc=20,
+            general_params={
+                "outcome_model": OutcomeModel(outcome="ordinal", link="cloglog"),
+                "random_seed": 1,
+            },
+        )
+        assert np.all(np.isfinite(m_ord.y_hat_train))
+        assert np.max(np.abs(m_ord.y_hat_train)) < 15.0
+        assert np.all(np.isfinite(m_ord.cloglog_cutpoint_samples))
+        prob_ord = m_ord.predict(X=X, type="mean", terms="y_hat", scale="probability")
+        assert prob_ord.shape == (1000, 3)
+        assert np.all(np.isfinite(prob_ord))
+        rmse_ord = float(np.sqrt(np.mean((prob_ord[:, 0] - p0) ** 2)))
+        assert rmse_ord < 0.16
+
+    def test_cloglog_chain_resets_and_json_warmstart(self):
+        X, _, _, _, _, y_bin, y_ord = self._simulate_cloglog_data(n=200, seed=0)
+
+        # 1. GFR -> MCMC multi-chain reset with keep_gfr=True
+        m_gfr_mcmc = BARTModel()
+        m_gfr_mcmc.sample(
+            X_train=X,
+            y_train=y_ord,
+            num_gfr=5,
+            num_burnin=0,
+            num_mcmc=10,
+            general_params={
+                "outcome_model": OutcomeModel(outcome="ordinal", link="cloglog"),
+                "keep_gfr": True,
+                "num_chains": 2,
+                "random_seed": 1,
+            },
+            mean_forest_params={"num_trees": 50},
+        )
+        assert m_gfr_mcmc.y_hat_train.shape == (200, 25)
+        assert np.all(np.isfinite(m_gfr_mcmc.y_hat_train))
+        assert np.all(np.isfinite(m_gfr_mcmc.cloglog_cutpoint_samples))
+        assert np.max(np.abs(m_gfr_mcmc.y_hat_train[:, [5, 15]])) < 12.0
+
+        # 2. previous_model_json warm-start & JSON prediction round-trip (binary & ordinal)
+        for outcome_type, y_curr in (("binary", y_bin), ("ordinal", y_ord)):
+            src = BARTModel()
+            src.sample(
+                X_train=X,
+                y_train=y_curr,
+                num_gfr=5,
+                num_burnin=0,
+                num_mcmc=5,
+                general_params={
+                    "outcome_model": OutcomeModel(outcome=outcome_type, link="cloglog"),
+                    "random_seed": 2,
+                },
+                mean_forest_params={"num_trees": 50},
+            )
+            src_json = src.to_json()
+            reloaded = BARTModel()
+            reloaded.from_json(src_json)
+            np.testing.assert_allclose(
+                src.predict(X=X, type="mean", terms="y_hat", scale="probability"),
+                reloaded.predict(X=X, type="mean", terms="y_hat", scale="probability"),
+                rtol=1e-12,
+                atol=1e-12,
+            )
+
+            warm = BARTModel()
+            with pytest.warns(UserWarning, match="previous_model_warmstart_sample_num"):
+                warm.sample(
+                    X_train=X,
+                    y_train=y_curr,
+                    num_gfr=0,
+                    num_burnin=0,
+                    num_mcmc=5,
+                    previous_model_json=src_json,
+                    general_params={
+                        "outcome_model": OutcomeModel(
+                            outcome=outcome_type, link="cloglog"
+                        ),
+                        "random_seed": 3,
+                    },
+                    mean_forest_params={"num_trees": 50},
+                )
+            assert warm.y_hat_train.shape == (200, 5)
+            assert np.all(np.isfinite(warm.y_hat_train))
+            assert np.max(np.abs(warm.y_hat_train)) < 12.0
+
+        # 3. Multi-chain cold root reset (num_gfr=0)
+        m_cold = BARTModel()
+        m_cold.sample(
+            X_train=X,
+            y_train=y_ord,
+            num_gfr=0,
+            num_burnin=5,
+            num_mcmc=10,
+            general_params={
+                "outcome_model": OutcomeModel(outcome="ordinal", link="cloglog"),
+                "num_chains": 2,
+                "random_seed": 4,
+            },
+            mean_forest_params={"num_trees": 50},
+        )
+        assert m_cold.y_hat_train.shape == (200, 20)
+        assert np.all(np.isfinite(m_cold.y_hat_train))
+        assert np.max(np.abs(m_cold.y_hat_train)) < 12.0
+
+    def test_cloglog_validation_and_low_level_prepare(self):
+        rng = np.random.default_rng(0)
+        n = 30
+        X = rng.uniform(size=(n, 3))
+        y_bin = np.tile([0.0, 1.0], n // 2)
+        groups = np.repeat(np.arange(3, dtype=int), n // 3)
+
+        # Reject random effects with cloglog (including custom rfx spec without rfx_basis_train)
+        with pytest.raises(
+            ValueError, match="Random effects with a cloglog link are unsupported"
+        ):
+            BARTModel().sample(
+                X_train=X,
+                y_train=y_bin,
+                rfx_group_ids_train=groups,
+                num_gfr=2,
+                num_mcmc=2,
+                general_params={
+                    "outcome_model": OutcomeModel(outcome="binary", link="cloglog")
+                },
+                random_effects_params={"model_spec": "custom"},
+            )
+
+        # Reject num_trees = 0 with cloglog
+        with pytest.raises(ValueError, match="Cloglog link requires a mean forest"):
+            BARTModel().sample(
+                X_train=X,
+                y_train=y_bin,
+                num_gfr=0,
+                num_mcmc=2,
+                general_params={
+                    "outcome_model": OutcomeModel(outcome="binary", link="cloglog")
+                },
+                mean_forest_params={"num_trees": 0},
+            )
+
+        # Reject single-class outcomes for binary and ordinal cloglog
+        y_single = np.zeros(n)
+        for outcome_type in ("binary", "ordinal"):
+            with pytest.raises(ValueError):
+                BARTModel().sample(
+                    X_train=X,
+                    y_train=y_single,
+                    num_gfr=2,
+                    num_mcmc=2,
+                    general_params={
+                        "outcome_model": OutcomeModel(
+                            outcome=outcome_type, link="cloglog"
+                        )
+                    },
+                )
+
+        # Low-level prepare_for_sampler with leaf_model=4 preserves integer labels & syncs slot 1
+        labels = np.array([0.0, 1.0, 2.0, 0.0, 1.0, 2.0])
+        X_small = rng.uniform(size=(6, 2))
+        dataset = Dataset()
+        dataset.add_covariates(X_small)
+        dataset.add_auxiliary_dimension(6)  # slot 0
+        dataset.add_auxiliary_dimension(6)  # slot 1
+        residual = Residual(labels)
+        f_cfg = ForestModelConfig(
+            num_trees=5,
+            num_features=2,
+            num_observations=6,
+            feature_types=np.zeros(2, dtype=int),
+            variable_weights=np.full(2, 0.5),
+            leaf_dimension=1,
+            leaf_model_type=4,
+        )
+        g_cfg = GlobalModelConfig(global_error_variance=1.0)
+        sampler = ForestSampler(dataset, g_cfg, f_cfg)
+        forest = Forest(5, 1, True, False)
+        sampler.prepare_for_sampler(dataset, residual, forest, 4, np.array([1.5]))
+
+        np.testing.assert_array_equal(np.squeeze(residual.get_residual()), labels)
+        np.testing.assert_allclose(
+            dataset.get_auxiliary_data_vector(1), np.full(6, 1.5), rtol=0, atol=1e-15
+        )
 
 

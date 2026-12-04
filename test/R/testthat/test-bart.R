@@ -1339,4 +1339,324 @@ test_that("GFR scans numeric cutpoints across ties on bin boundaries (#447)", {
   expect_equal(m_dup$mean_forests$node_split_threshold(0, 0, 0), unique_vals[74], tolerance = 0)
 })
 
+test_that("Cloglog BART CRAN smoke, validation, and low-level prepare_for_sampler", {
+  set.seed(0)
+  n <- 80
+  p <- 3
+  X <- matrix(runif(n * p), ncol = p)
+  lam <- 1.5 * sin(2 * pi * X[, 1]) + X[, 2] - 0.5
+  s0 <- exp(-exp(lam))
+  p0 <- 1 - s0
+  s1 <- exp(-exp(lam + 0.5))
+  p1 <- s0 * (1 - s1)
+  y_bin <- as.numeric(runif(n) > p0)
+  u_ord <- runif(n)
+  y_ord <- ifelse(u_ord < p0, 0, ifelse(u_ord < p0 + p1, 1, 2))
+
+  # Unskipped lightweight GFR + MCMC smoke checks (binary and 3-category ordinal)
+  m_bin_smoke <- bart(
+    X_train = X,
+    y_train = y_bin,
+    num_gfr = 3,
+    num_burnin = 0,
+    num_mcmc = 5,
+    general_params = list(
+      outcome_model = OutcomeModel(outcome = "binary", link = "cloglog"),
+      random_seed = 1
+    ),
+    mean_forest_params = list(num_trees = 20)
+  )
+  expect_true(all(is.finite(m_bin_smoke$y_hat_train)))
+  expect_lt(max(abs(m_bin_smoke$y_hat_train)), 15)
+  prob_bin_smoke <- predict(
+    m_bin_smoke,
+    X = X,
+    type = "mean",
+    terms = "y_hat",
+    scale = "probability"
+  )
+  expect_true(all(is.finite(prob_bin_smoke)))
+
+  m_ord_smoke <- bart(
+    X_train = X,
+    y_train = y_ord,
+    num_gfr = 3,
+    num_burnin = 0,
+    num_mcmc = 5,
+    general_params = list(
+      outcome_model = OutcomeModel(outcome = "ordinal", link = "cloglog"),
+      random_seed = 1
+    ),
+    mean_forest_params = list(num_trees = 20)
+  )
+  expect_true(all(is.finite(m_ord_smoke$y_hat_train)))
+  expect_lt(max(abs(m_ord_smoke$y_hat_train)), 15)
+  expect_true(all(is.finite(m_ord_smoke$cloglog_cutpoint_samples)))
+
+  # Reject random effects with cloglog (including custom rfx spec without rfx_basis_train)
+  groups <- rep(1:4, length.out = n)
+  expect_error(
+    bart(
+      X_train = X,
+      y_train = y_bin,
+      rfx_group_ids_train = groups,
+      num_gfr = 2,
+      num_mcmc = 2,
+      general_params = list(
+        outcome_model = OutcomeModel(outcome = "binary", link = "cloglog")
+      ),
+      random_effects_params = list(model_spec = "custom")
+    ),
+    "Random effects with a cloglog link are unsupported"
+  )
+
+  # Reject num_trees = 0 with cloglog
+  expect_error(
+    bart(
+      X_train = X,
+      y_train = y_bin,
+      num_gfr = 0,
+      num_mcmc = 2,
+      general_params = list(
+        outcome_model = OutcomeModel(outcome = "binary", link = "cloglog")
+      ),
+      mean_forest_params = list(num_trees = 0)
+    ),
+    "Cloglog link requires a mean forest"
+  )
+
+  # Reject single-class outcomes for binary and ordinal cloglog
+  y_single <- rep(0, n)
+  expect_error(
+    bart(
+      X_train = X,
+      y_train = y_single,
+      num_gfr = 2,
+      num_mcmc = 2,
+      general_params = list(
+        outcome_model = OutcomeModel(outcome = "binary", link = "cloglog")
+      )
+    )
+  )
+  expect_error(
+    bart(
+      X_train = X,
+      y_train = y_single,
+      num_gfr = 2,
+      num_mcmc = 2,
+      general_params = list(
+        outcome_model = OutcomeModel(outcome = "ordinal", link = "cloglog")
+      )
+    )
+  )
+
+  # createForestModelConfig named forwarding + leaf_model_type = 4 + low-level prepare_for_sampler
+  labels <- c(0, 1, 2, 0, 1, 2)
+  X_small <- matrix(runif(12), nrow = 6, ncol = 2)
+  f_cfg <- createForestModelConfig(
+    feature_types = c(0L, 0L),
+    num_trees = 5,
+    num_features = 2,
+    num_observations = 6,
+    variable_weights = c(0.5, 0.5),
+    leaf_dimension = 1,
+    leaf_model_type = 4,
+    cloglog_forest_shape = 3.0,
+    cloglog_forest_rate = 4.0,
+    cutpoint_grid_size = 50,
+    num_features_subsample = 2
+  )
+  expect_equal(f_cfg$leaf_model_type, 4)
+  expect_equal(f_cfg$cloglog_forest_shape, 3.0)
+  expect_equal(f_cfg$cloglog_forest_rate, 4.0)
+  expect_equal(f_cfg$cutpoint_grid_size, 50)
+  expect_equal(f_cfg$num_features_subsample, 2)
+
+  g_cfg <- createGlobalModelConfig(global_error_variance = 1.0)
+
+  # Forest$prepare_for_sampler
+  ds_active <- createForestDataset(X_small)
+  ds_active$add_auxiliary_dimension(6)
+  ds_active$add_auxiliary_dimension(6)
+  out_active <- createOutcome(labels)
+  fm_active <- createForestModel(ds_active, f_cfg, g_cfg)
+  active_forest <- createForest(5, 1, TRUE, FALSE)
+  active_forest$prepare_for_sampler(ds_active, out_active, fm_active, 4, 1.5)
+  expect_equal(out_active$get_data(), labels, tolerance = 0)
+  expect_equal(ds_active$get_auxiliary_data_vector(1), rep(1.5, 6), tolerance = 1e-15)
+
+  # ForestSamples$prepare_for_sampler
+  ds_container <- createForestDataset(X_small)
+  ds_container$add_auxiliary_dimension(6)
+  ds_container$add_auxiliary_dimension(6)
+  out_container <- createOutcome(labels)
+  fm_container <- createForestModel(ds_container, f_cfg, g_cfg)
+  forest_samples <- createForestSamples(5, 1, TRUE, FALSE)
+  forest_samples$prepare_for_sampler(ds_container, out_container, fm_container, 4, 1.5)
+  expect_equal(out_container$get_data(), labels, tolerance = 0)
+  expect_equal(ds_container$get_auxiliary_data_vector(1), rep(1.5, 6), tolerance = 1e-15)
+})
+
+test_that("Cloglog BART default GFR+MCMC accuracy, chain resets, and JSON warm-start (#445)", {
+  skip_on_cran()
+
+  # 1. Full accuracy reproducer (n = 1000)
+  set.seed(0)
+  n <- 1000
+  p <- 3
+  X <- matrix(runif(n * p), ncol = p)
+  lam <- 1.5 * sin(2 * pi * X[, 1]) + X[, 2] - 0.5
+  s0 <- exp(-exp(lam))
+  p0 <- 1 - s0
+  s1 <- exp(-exp(lam + 0.5))
+  p1 <- s0 * (1 - s1)
+  y_bin <- as.numeric(runif(n) > p0)
+  u_ord <- runif(n)
+  y_ord <- ifelse(u_ord < p0, 0, ifelse(u_ord < p0 + p1, 1, 2))
+
+  m_bin <- bart(
+    X_train = X,
+    y_train = y_bin,
+    num_gfr = 5,
+    num_burnin = 0,
+    num_mcmc = 20,
+    general_params = list(
+      outcome_model = OutcomeModel(outcome = "binary", link = "cloglog"),
+      random_seed = 1
+    )
+  )
+  expect_true(all(is.finite(m_bin$y_hat_train)))
+  expect_lt(max(abs(m_bin$y_hat_train)), 15)
+  prob_bin <- predict(
+    m_bin,
+    X = X,
+    type = "mean",
+    terms = "y_hat",
+    scale = "probability"
+  )
+  expect_true(all(is.finite(prob_bin)))
+  expect_lt(sqrt(mean(((1 - prob_bin) - p0)^2)), 0.16)
+
+  m_ord <- bart(
+    X_train = X,
+    y_train = y_ord,
+    num_gfr = 5,
+    num_burnin = 0,
+    num_mcmc = 20,
+    general_params = list(
+      outcome_model = OutcomeModel(outcome = "ordinal", link = "cloglog"),
+      random_seed = 1
+    )
+  )
+  expect_true(all(is.finite(m_ord$y_hat_train)))
+  expect_lt(max(abs(m_ord$y_hat_train)), 15)
+  expect_true(all(is.finite(m_ord$cloglog_cutpoint_samples)))
+  prob_ord <- predict(
+    m_ord,
+    X = X,
+    type = "mean",
+    terms = "y_hat",
+    scale = "probability"
+  )
+  expect_equal(dim(prob_ord), c(1000, 3))
+  expect_true(all(is.finite(prob_ord)))
+  expect_lt(sqrt(mean((prob_ord[, 1] - p0)^2)), 0.16)
+
+  # 2. All three MCMC chain-reset paths + JSON warm-start & round-trip (n = 200)
+  set.seed(0)
+  n_ws <- 200
+  X_ws <- matrix(runif(n_ws * p), ncol = p)
+  lam_ws <- 1.5 * sin(2 * pi * X_ws[, 1]) + X_ws[, 2] - 0.5
+  s0_ws <- exp(-exp(lam_ws))
+  p0_ws <- 1 - s0_ws
+  s1_ws <- exp(-exp(lam_ws + 0.5))
+  p1_ws <- s0_ws * (1 - s1_ws)
+  y_bin_ws <- as.numeric(runif(n_ws) > p0_ws)
+  u_ord_ws <- runif(n_ws)
+  y_ord_ws <- ifelse(u_ord_ws < p0_ws, 0, ifelse(u_ord_ws < p0_ws + p1_ws, 1, 2))
+
+  # (a) GFR -> MCMC multi-chain reset with keep_gfr = TRUE
+  m_gfr_mcmc <- bart(
+    X_train = X_ws,
+    y_train = y_ord_ws,
+    num_gfr = 5,
+    num_burnin = 0,
+    num_mcmc = 10,
+    general_params = list(
+      outcome_model = OutcomeModel(outcome = "ordinal", link = "cloglog"),
+      keep_gfr = TRUE,
+      num_chains = 2,
+      random_seed = 1
+    ),
+    mean_forest_params = list(num_trees = 50)
+  )
+  expect_equal(dim(m_gfr_mcmc$y_hat_train), c(n_ws, 25))
+  expect_true(all(is.finite(m_gfr_mcmc$y_hat_train)))
+  expect_true(all(is.finite(m_gfr_mcmc$cloglog_cutpoint_samples)))
+  expect_lt(max(abs(m_gfr_mcmc$y_hat_train[, c(6, 16)])), 12)
+
+  # (b) previous_model_json warm-start & JSON prediction round-trip (binary & ordinal)
+  for (spec in list(
+    list(outcome = "binary", y = y_bin_ws),
+    list(outcome = "ordinal", y = y_ord_ws)
+  )) {
+    src <- bart(
+      X_train = X_ws,
+      y_train = spec$y,
+      num_gfr = 5,
+      num_burnin = 0,
+      num_mcmc = 5,
+      general_params = list(
+        outcome_model = OutcomeModel(outcome = spec$outcome, link = "cloglog"),
+        random_seed = 2
+      ),
+      mean_forest_params = list(num_trees = 50)
+    )
+    src_json <- saveBARTModelToJsonString(src)
+    reloaded <- createBARTModelFromJsonString(src_json)
+    expect_equal(
+      predict(src, X = X_ws, type = "mean", terms = "y_hat", scale = "probability"),
+      predict(reloaded, X = X_ws, type = "mean", terms = "y_hat", scale = "probability"),
+      tolerance = 1e-12
+    )
+
+    expect_warning(
+      warm <- bart(
+        X_train = X_ws,
+        y_train = spec$y,
+        num_gfr = 0,
+        num_burnin = 0,
+        num_mcmc = 5,
+        previous_model_json = src_json,
+        general_params = list(
+          outcome_model = OutcomeModel(outcome = spec$outcome, link = "cloglog"),
+          random_seed = 3
+        ),
+        mean_forest_params = list(num_trees = 50)
+      ),
+      "previous_model_warmstart_sample_num"
+    )
+    expect_equal(dim(warm$y_hat_train), c(n_ws, 5))
+    expect_true(all(is.finite(warm$y_hat_train)))
+    expect_lt(max(abs(warm$y_hat_train)), 12)
+  }
+
+  # (c) Multi-chain cold root reset (num_gfr = 0)
+  m_cold <- bart(
+    X_train = X_ws,
+    y_train = y_ord_ws,
+    num_gfr = 0,
+    num_burnin = 5,
+    num_mcmc = 10,
+    general_params = list(
+      outcome_model = OutcomeModel(outcome = "ordinal", link = "cloglog"),
+      num_chains = 2,
+      random_seed = 4
+    ),
+    mean_forest_params = list(num_trees = 50)
+  )
+  expect_equal(dim(m_cold$y_hat_train), c(n_ws, 20))
+  expect_true(all(is.finite(m_cold$y_hat_train)))
+  expect_lt(max(abs(m_cold$y_hat_train)), 12)
+})
 

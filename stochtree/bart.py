@@ -745,10 +745,23 @@ class BARTModel:
             previous_bart_model = BARTModel()
             previous_bart_model.from_json(previous_model_json)
             prev_num_samples = previous_bart_model.num_samples
+            if prev_num_samples < 1:
+                raise ValueError(
+                    "`previous_model_json` must contain at least one sample"
+                )
+            if link_is_cloglog or previous_bart_model.outcome_model.link == "cloglog":
+                if (
+                    previous_bart_model.outcome_model.outcome
+                    != self.outcome_model.outcome
+                    or previous_bart_model.outcome_model.link != self.outcome_model.link
+                ):
+                    raise ValueError(
+                        "`previous_model_json` outcome model does not match the requested cloglog outcome model"
+                    )
             if not has_prev_model_index:
-                previous_model_warmstart_sample_num = prev_num_samples
+                previous_model_warmstart_sample_num = prev_num_samples - 1
                 warnings.warn(
-                    "`previous_model_warmstart_sample_num` was not provided alongside `previous_model_json`, so it will be set to the number of samples available in `previous_model_json`"
+                    "`previous_model_warmstart_sample_num` was not provided alongside `previous_model_json`, so it will be set to the final sample index available in `previous_model_json`"
                 )
             else:
                 if previous_model_warmstart_sample_num < 0:
@@ -767,6 +780,9 @@ class BARTModel:
                 previous_model_decrement = False
             previous_y_scale = previous_bart_model.y_std
             previous_model_num_samples = previous_bart_model.num_samples
+            previous_cloglog_num_categories = getattr(
+                previous_bart_model, "cloglog_num_categories", 0
+            )
             if previous_bart_model.sample_sigma2_global:
                 previous_global_var_samples = previous_bart_model.global_var_samples / (
                     previous_y_scale * previous_y_scale
@@ -785,6 +801,7 @@ class BARTModel:
             previous_y_scale = None
             previous_global_var_samples = None
             previous_leaf_var_samples = None
+            previous_cloglog_num_categories = 0
             previous_model_num_samples = 0
 
         # Update variable weights if the covariates have been resized (by e.g. one-hot encoding)
@@ -854,14 +871,28 @@ class BARTModel:
                 )
 
         # Preliminary runtime checks for cloglog link
-        if not self.include_mean_forest:
-            link_is_cloglog = False
         if link_is_cloglog:
+            if not self.include_mean_forest:
+                raise ValueError("Cloglog link requires a mean forest (num_trees > 0)")
+            if rfx_group_ids_train is not None:
+                raise ValueError("Random effects with a cloglog link are unsupported")
+            if np.any(~np.isfinite(y_train)):
+                raise ValueError(
+                    "You specified a cloglog link, but supplied an outcome containing NaN or infinite values"
+                )
             unique_outcomes = np.sort(np.unique(y_train))
             if not np.all(np.equal(np.mod(unique_outcomes, 1), 0)):
                 raise ValueError(
                     "You specified a cloglog link, but supplied an outcome with non-integer values. "
                     "Cloglog is only currently supported for integer outcomes."
+                )
+            if outcome_is_binary and unique_outcomes.size != 2:
+                raise ValueError(
+                    "You specified a binary cloglog model, but supplied an outcome that does not have exactly 2 unique values"
+                )
+            if outcome_is_ordinal and unique_outcomes.size < 2:
+                raise ValueError(
+                    "You specified an ordinal cloglog model, but supplied an outcome with fewer than 2 unique values"
                 )
             if int(np.min(unique_outcomes)) not in (0, 1):
                 raise ValueError(
@@ -994,6 +1025,13 @@ class BARTModel:
             # Remap outcomes to start from 0
             resid_train = y_train - np.min(unique_outcomes)
             cloglog_num_categories = int(np.max(resid_train)) + 1
+            if (
+                has_prev_model
+                and previous_cloglog_num_categories != cloglog_num_categories
+            ):
+                raise ValueError(
+                    "`previous_model_json` has a different number of cloglog categories than `y_train`"
+                )
 
             # Set initial values of root nodes to 0.0 (in linear scale)
             init_val_mean = 0.0
@@ -1387,21 +1425,14 @@ class BARTModel:
             ordinal_sampler = OrdinalSampler()
             train_size = self.n_train
 
-            # Slot 0: Latent variable Z (size n_train)
+            # Slot 0: Latent variable Z (size n_train; zero-initialized)
             forest_dataset_train.add_auxiliary_dimension(train_size)
-            # Slot 1: Forest predictions eta (size n_train)
+            # Slot 1: Forest predictions eta (size n_train; zero-initialized)
             forest_dataset_train.add_auxiliary_dimension(train_size)
-            # Slot 2: Log-scale cutpoints gamma (size cloglog_num_categories - 1)
+            # Slot 2: Log-scale cutpoints gamma (size cloglog_num_categories - 1; zero-initialized)
             forest_dataset_train.add_auxiliary_dimension(cloglog_num_categories - 1)
             # Slot 3: Cumulative exp cutpoints seg (size cloglog_num_categories)
             forest_dataset_train.add_auxiliary_dimension(cloglog_num_categories)
-
-            # Initialize all slots to 0
-            for j in range(train_size):
-                forest_dataset_train.set_auxiliary_data_value(0, j, 0.0)
-                forest_dataset_train.set_auxiliary_data_value(1, j, 0.0)
-            for j in range(cloglog_num_categories - 1):
-                forest_dataset_train.set_auxiliary_data_value(2, j, 0.0)
 
             # Compute initial cumulative exp sums
             ordinal_sampler.update_cumulative_exp_sums(forest_dataset_train)
@@ -1472,6 +1503,10 @@ class BARTModel:
                             np.squeeze(resid_train) - self.y_bar - outcome_pred
                         )
                         residual_train.update_data(new_outcome)
+                    elif link_is_cloglog:
+                        ordinal_sampler.update_latent_variables(
+                            forest_dataset_train, residual_train, cpp_rng
+                        )
 
                     # Sample the mean forest
                     forest_sampler_mean.sample_one_iteration(
@@ -1492,6 +1527,26 @@ class BARTModel:
                         yhat_train_raw[:, sample_counter] = (
                             forest_sampler_mean.get_cached_forest_predictions()
                         )
+
+                    if link_is_cloglog:
+                        # Sample gamma parameters (cutpoints)
+                        ordinal_sampler.update_gamma_params(
+                            forest_dataset_train,
+                            residual_train,
+                            cloglog_forest_shape,
+                            cloglog_forest_rate,
+                            cloglog_cutpoint_0,
+                            cpp_rng,
+                        )
+
+                        # Update cumulative sum of exp(gamma) values
+                        ordinal_sampler.update_cumulative_exp_sums(forest_dataset_train)
+
+                        # Retain cutpoint draw
+                        if keep_sample:
+                            cloglog_cutpoint_samples[:, sample_counter] = (
+                                forest_dataset_train.get_auxiliary_data_vector(2)
+                            )
 
                 # Sample the variance forest
                 if self.include_variance_forest:
@@ -1544,41 +1599,6 @@ class BARTModel:
                         cpp_rng,
                     )
 
-                # Cloglog Gibbs updates
-                if link_is_cloglog:
-                    # Update auxiliary data slot 1 with current forest predictions
-                    forest_pred_current = (
-                        forest_sampler_mean.get_cached_forest_predictions()
-                    )
-                    for j in range(train_size):
-                        forest_dataset_train.set_auxiliary_data_value(
-                            1, j, forest_pred_current[j]
-                        )
-
-                    # Sample latent z_i's using truncated exponential
-                    ordinal_sampler.update_latent_variables(
-                        forest_dataset_train, residual_train, cpp_rng
-                    )
-
-                    # Sample gamma parameters (cutpoints)
-                    ordinal_sampler.update_gamma_params(
-                        forest_dataset_train,
-                        residual_train,
-                        cloglog_forest_shape,
-                        cloglog_forest_rate,
-                        cloglog_cutpoint_0,
-                        cpp_rng,
-                    )
-
-                    # Update cumulative sum of exp(gamma) values
-                    ordinal_sampler.update_cumulative_exp_sums(forest_dataset_train)
-
-                    # Retain cutpoint draw
-                    if keep_sample:
-                        cloglog_cutpoint_samples[:, sample_counter] = (
-                            forest_dataset_train.get_auxiliary_data_vector(2)
-                        )
-
         # Run MCMC
         if self.num_burnin + self.num_mcmc > 0:
             for chain_num in range(num_chains):
@@ -1593,9 +1613,6 @@ class BARTModel:
                             residual_train,
                             True,
                         )
-                        # Undo residual update done by reconstitute_from_forest for the cloglog model
-                        if link_is_cloglog:
-                            residual_train.update_data(resid_train[:, 0])
                         # Reset leaf scale
                         if sample_sigma2_leaf:
                             leaf_scale_double = self.leaf_scale_samples[forest_ind]
@@ -1629,25 +1646,8 @@ class BARTModel:
                             residual_train,
                             self.rfx_container,
                         )
-                    # Reset cloglog auxiliary data
                     if link_is_cloglog:
-                        # Reset cutpoints from saved GFR samples
                         current_cutpoints = cloglog_cutpoint_samples[:, forest_ind]
-                        for j in range(len(current_cutpoints)):
-                            forest_dataset_train.set_auxiliary_data_value(
-                                2, j, current_cutpoints[j]
-                            )
-                        ordinal_sampler.update_cumulative_exp_sums(forest_dataset_train)
-                        # Reset forest predictions by re-predicting from active forest
-                        active_forest_preds = active_forest_mean.predict(
-                            forest_dataset_train
-                        )
-                        for j in range(train_size):
-                            forest_dataset_train.set_auxiliary_data_value(
-                                1, j, active_forest_preds[j]
-                            )
-                            # Latent variables must be reset to 0 and burnt in
-                            forest_dataset_train.set_auxiliary_data_value(0, j, 0.0)
                 elif has_prev_model:
                     warmstart_index = (
                         previous_model_warmstart_sample_num - chain_num
@@ -1666,9 +1666,6 @@ class BARTModel:
                             residual_train,
                             True,
                         )
-                        # Undo residual update done by reconstitute_from_forest for the cloglog model
-                        if link_is_cloglog:
-                            residual_train.update_data(resid_train[:, 0])
                         # Reset leaf scale
                         if sample_sigma2_leaf and previous_leaf_var_samples is not None:
                             leaf_scale_double = previous_leaf_var_samples[
@@ -1707,7 +1704,6 @@ class BARTModel:
                             residual_train,
                             previous_bart_model.rfx_container,
                         )
-                    # Reset cloglog auxiliary data from previous model
                     if link_is_cloglog:
                         previous_cloglog_cutpoint_samples = getattr(
                             previous_bart_model, "cloglog_cutpoint_samples", None
@@ -1716,22 +1712,8 @@ class BARTModel:
                             current_cutpoints = previous_cloglog_cutpoint_samples[
                                 :, warmstart_index
                             ]
-                            for j in range(len(current_cutpoints)):
-                                forest_dataset_train.set_auxiliary_data_value(
-                                    2, j, current_cutpoints[j]
-                                )
-                            ordinal_sampler.update_cumulative_exp_sums(
-                                forest_dataset_train
-                            )
-                        active_forest_preds = active_forest_mean.predict(
-                            forest_dataset_train
-                        )
-                        for j in range(train_size):
-                            forest_dataset_train.set_auxiliary_data_value(
-                                1, j, active_forest_preds[j]
-                            )
-                            # Latent variables must be reset to 0 and burnt in
-                            forest_dataset_train.set_auxiliary_data_value(0, j, 0.0)
+                        else:
+                            current_cutpoints = np.zeros(cloglog_num_categories - 1)
                 else:
                     # Reset mean forest
                     if self.include_mean_forest:
@@ -1750,29 +1732,11 @@ class BARTModel:
                             residual_train,
                             True,
                         )
-                        # Undo residual update done by reconstitute_from_forest for the cloglog model
-                        if link_is_cloglog:
-                            residual_train.update_data(resid_train[:, 0])
                         # Reset mean forest leaf scale
                         if sample_sigma2_leaf and previous_leaf_var_samples is not None:
                             current_leaf_scale[0, 0] = sigma2_leaf
                             forest_model_config_mean.update_leaf_model_scale(
                                 current_leaf_scale
-                            )
-                        if link_is_cloglog:
-                            # Reset all cloglog parameters to default values
-                            for j in range(train_size):
-                                forest_dataset_train.set_auxiliary_data_value(1, j, 0.0)
-                                forest_dataset_train.set_auxiliary_data_value(0, j, 0.0)
-                            # Initialize log-scale cutpoints to 0
-                            initial_gamma = np.zeros(cloglog_num_categories - 1)
-                            for j in range(cloglog_num_categories - 1):
-                                forest_dataset_train.set_auxiliary_data_value(
-                                    2, j, initial_gamma[j]
-                                )
-                            # Convert to cumulative exponentiated cutpoints
-                            ordinal_sampler.update_cumulative_exp_sums(
-                                forest_dataset_train
                             )
                     # Reset variance forest
                     if self.include_variance_forest:
@@ -1806,6 +1770,26 @@ class BARTModel:
                             residual_train,
                             self.rfx_container,
                         )
+                    if link_is_cloglog:
+                        current_cutpoints = np.zeros(cloglog_num_categories - 1)
+
+                if link_is_cloglog:
+                    # Restore integer class labels overwritten by reconstitute_from_forest
+                    residual_train.update_data(resid_train[:, 0])
+                    if num_gfr > 0 or has_prev_model or chain_num > 0:
+                        for j in range(len(current_cutpoints)):
+                            forest_dataset_train.set_auxiliary_data_value(
+                                2, j, current_cutpoints[j]
+                            )
+                        ordinal_sampler.update_cumulative_exp_sums(forest_dataset_train)
+                        cached_forest_preds = (
+                            forest_sampler_mean.get_cached_forest_predictions()
+                        )
+                        for j in range(train_size):
+                            forest_dataset_train.set_auxiliary_data_value(
+                                1, j, cached_forest_preds[j]
+                            )
+
                 # Sample MCMC and burnin for each chain
                 for i in range(self.num_gfr, num_temp_samples):
                     is_mcmc = i + 1 > num_gfr + num_burnin
@@ -1881,6 +1865,10 @@ class BARTModel:
                                 np.squeeze(resid_train) - self.y_bar - outcome_pred
                             )
                             residual_train.update_data(new_outcome)
+                        elif link_is_cloglog:
+                            ordinal_sampler.update_latent_variables(
+                                forest_dataset_train, residual_train, cpp_rng
+                            )
 
                         # Sample the mean forest
                         forest_sampler_mean.sample_one_iteration(
@@ -1900,6 +1888,28 @@ class BARTModel:
                             yhat_train_raw[:, sample_counter] = (
                                 forest_sampler_mean.get_cached_forest_predictions()
                             )
+
+                        if link_is_cloglog:
+                            # Sample gamma parameters (cutpoints)
+                            ordinal_sampler.update_gamma_params(
+                                forest_dataset_train,
+                                residual_train,
+                                cloglog_forest_shape,
+                                cloglog_forest_rate,
+                                cloglog_cutpoint_0,
+                                cpp_rng,
+                            )
+
+                            # Update cumulative sum of exp(gamma) values
+                            ordinal_sampler.update_cumulative_exp_sums(
+                                forest_dataset_train
+                            )
+
+                            # Retain cutpoint draw
+                            if keep_sample:
+                                cloglog_cutpoint_samples[:, sample_counter] = (
+                                    forest_dataset_train.get_auxiliary_data_vector(2)
+                                )
 
                     # Sample the variance forest
                     if self.include_variance_forest:
@@ -1956,41 +1966,6 @@ class BARTModel:
                             current_sigma2,
                             cpp_rng,
                         )
-
-                    # Cloglog Gibbs updates
-                    if link_is_cloglog:
-                        # Update auxiliary data slot 1 with current forest predictions
-                        forest_pred_current = (
-                            forest_sampler_mean.get_cached_forest_predictions()
-                        )
-                        for j in range(train_size):
-                            forest_dataset_train.set_auxiliary_data_value(
-                                1, j, forest_pred_current[j]
-                            )
-
-                        # Sample latent z_i's using truncated exponential
-                        ordinal_sampler.update_latent_variables(
-                            forest_dataset_train, residual_train, cpp_rng
-                        )
-
-                        # Sample gamma parameters (cutpoints)
-                        ordinal_sampler.update_gamma_params(
-                            forest_dataset_train,
-                            residual_train,
-                            cloglog_forest_shape,
-                            cloglog_forest_rate,
-                            cloglog_cutpoint_0,
-                            cpp_rng,
-                        )
-
-                        # Update cumulative sum of exp(gamma) values
-                        ordinal_sampler.update_cumulative_exp_sums(forest_dataset_train)
-
-                        # Retain cutpoint draw
-                        if keep_sample:
-                            cloglog_cutpoint_samples[:, sample_counter] = (
-                                forest_dataset_train.get_auxiliary_data_vector(2)
-                            )
 
         # Mark the model as sampled
         self.sampled = True

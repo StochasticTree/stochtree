@@ -1247,8 +1247,13 @@ class ForestSamplerCpp {
     } else if (model_type == StochTree::ModelType::kCloglogOrdinal) {
         leaf_init_val = init_val / static_cast<double>(num_trees);
         forest_ptr->SetLeafValue(leaf_init_val);
-        StochTree::UpdateResidualEntireForest(*tracker_, *forest_data_ptr, *residual_data_ptr, forest_ptr, false, std::minus<double>());
         tracker_->UpdatePredictions(forest_ptr, *forest_data_ptr);
+        if (forest_data_ptr->HasAuxiliaryDimension(1)) {
+            std::vector<double>& slot1 = forest_data_ptr->GetAuxiliaryDataVector(1);
+            if (static_cast<int>(slot1.size()) == forest_data_ptr->NumObservations()) {
+                std::fill(slot1.begin(), slot1.end(), init_val);
+            }
+        }
     }
   }
 

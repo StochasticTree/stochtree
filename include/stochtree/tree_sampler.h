@@ -405,6 +405,21 @@ static inline void UpdateVarModelTree(ForestTracker& tracker, ForestDataset& dat
 static inline void UpdateCLogLogModelTree(ForestTracker& tracker, ForestDataset& dataset, ColumnVector& residual, Tree* tree, int tree_num, 
                                       bool requires_basis, bool tree_new) {
   data_size_t n = dataset.GetCovariates().rows();
+  CHECK(dataset.HasAuxiliaryDimension(1));
+  CHECK_GE(static_cast<data_size_t>(dataset.GetAuxiliaryDataVectorConst(1).size()), n);
+  if (!tree_new && dataset.HasAuxiliaryDimension(2)) {
+    CHECK(dataset.HasAuxiliaryDimension(0) && dataset.HasAuxiliaryDimension(3));
+    const std::vector<double>& gamma = dataset.GetAuxiliaryDataVectorConst(2);
+    const std::vector<double>& seg = dataset.GetAuxiliaryDataVectorConst(3);
+    int K = static_cast<int>(gamma.size()) + 1;
+    CHECK_GE(K, 2);
+    CHECK_EQ(static_cast<int>(seg.size()), K);
+    CHECK_GE(static_cast<data_size_t>(dataset.GetAuxiliaryDataVectorConst(0).size()), n);
+    CHECK_GE(residual.NumRows(), n);
+    for (data_size_t i = 0; i < n; i++) {
+      ValidateCloglogClassLabel(residual.GetElement(i), K);
+    }
+  }
 
   double pred_value;
   int32_t leaf_pred;
@@ -422,13 +437,13 @@ static inline void UpdateCLogLogModelTree(ForestTracker& tracker, ForestDataset&
       pred_delta = pred_value - tracker.GetTreeSamplePrediction(i, tree_num);
       tracker.SetTreeSamplePrediction(i, tree_num, pred_value);
       tracker.SetSamplePrediction(i, tracker.GetSamplePrediction(i) + pred_delta);
-      // Set auxiliary data slot 1 to forest predictions excluding the current tree (tree_num)
-      dataset.SetAuxiliaryDataValue(1, i, tracker.GetSamplePrediction(i) - pred_value);
+      // Set auxiliary data slot 1 to full forest predictions including the updated tree
+      dataset.SetAuxiliaryDataValue(1, i, tracker.GetSamplePrediction(i));
     } else {
       // If the tree has not yet been modified via a sampling step, 
       // we can query its prediction directly from the SamplePredMapper stored in tracker
       pred_value = tracker.GetTreeSamplePrediction(i, tree_num);
-      // Set auxiliary data slot 1 to forest predictions excluding the current tree (tree_num): needed? since tree not changed?
+      // Set auxiliary data slot 1 to forest predictions excluding the current tree (tree_num)
       double current_lambda_hat = tracker.GetSamplePrediction(i);
       double lambda_minus = current_lambda_hat - pred_value;
       dataset.SetAuxiliaryDataValue(1, i, lambda_minus);
@@ -632,17 +647,22 @@ static inline void SampleSplitRule(Tree* tree, ForestTracker& tracker, LeafModel
     // Convert log marginal likelihood to marginal likelihood, normalizing by the maximum log-likelihood
     double largest_ml = -std::numeric_limits<double>::infinity();
     for (int j = 0; j < p + 1; j++) {
-      if (feature_log_cutpoint_evaluations[j].size() > 0) {
-        double feature_max_ml = *std::max_element(feature_log_cutpoint_evaluations[j].begin(), feature_log_cutpoint_evaluations[j].end());;
-        largest_ml = std::max(largest_ml, feature_max_ml);
+      for (double val : feature_log_cutpoint_evaluations[j]) {
+        if (std::isfinite(val)) {
+          largest_ml = std::max(largest_ml, val);
+        }
       }
+    }
+    if (!std::isfinite(largest_ml)) {
+      return;
     }
     std::vector<std::vector<double>> feature_cutpoint_evaluations(p+1);
     for (int j = 0; j < p + 1; j++) {
       if (feature_log_cutpoint_evaluations[j].size() > 0) {
         feature_cutpoint_evaluations[j].resize(feature_log_cutpoint_evaluations[j].size());
         for (int i = 0; i < feature_log_cutpoint_evaluations[j].size(); i++) {
-          feature_cutpoint_evaluations[j][i] = std::exp(feature_log_cutpoint_evaluations[j][i] - largest_ml);
+          double val = feature_log_cutpoint_evaluations[j][i];
+          feature_cutpoint_evaluations[j][i] = std::isfinite(val) ? std::exp(val - largest_ml) : 0.0;
         }
       }
     }
@@ -998,10 +1018,15 @@ static inline void MCMCGrowTreeOneIter(Tree* tree, ForestTracker& tracker, LeafM
       auto new_state = MCMCStateAfterGrow(tree, old_state, leaf_chosen, left_n, right_n, tree_prior.GetMinSamplesLeaf());
 
       // Compute the final MH ratio
-      double log_mh_ratio = (
-        std::log(pg) + std::log(1-pgl) + std::log(1-pgr) - std::log(1-pg) +
-        MCMCLogProposalRatio(old_state, new_state, true) - no_split_log_marginal_likelihood + split_log_marginal_likelihood
-      );
+      double log_mh_ratio;
+      if (!std::isfinite(split_log_marginal_likelihood) || !std::isfinite(no_split_log_marginal_likelihood)) {
+        log_mh_ratio = -std::numeric_limits<double>::infinity();
+      } else {
+        log_mh_ratio = (
+          std::log(pg) + std::log(1-pgl) + std::log(1-pgr) - std::log(1-pg) +
+          MCMCLogProposalRatio(old_state, new_state, true) - no_split_log_marginal_likelihood + split_log_marginal_likelihood
+        );
+      }
       // Threshold at 0
       if (log_mh_ratio > 0) {
         log_mh_ratio = 0;
@@ -1057,10 +1082,15 @@ static inline void MCMCPruneTreeOneIter(Tree* tree, ForestTracker& tracker, Leaf
   auto new_state = MCMCStateAfterPrune(tree, old_state, leaf_parent_chosen, left_n, right_n, tree_prior.GetMinSamplesLeaf());
 
   // Compute the final MH ratio
-  double log_mh_ratio = (
-    std::log(1-pg) - std::log(pg) - std::log(1-pgl) - std::log(1-pgr) +
-    MCMCLogProposalRatio(old_state, new_state, false) + no_split_log_marginal_likelihood - split_log_marginal_likelihood
-  );
+  double log_mh_ratio;
+  if (!std::isfinite(split_log_marginal_likelihood) || !std::isfinite(no_split_log_marginal_likelihood)) {
+    log_mh_ratio = -std::numeric_limits<double>::infinity();
+  } else {
+    log_mh_ratio = (
+      std::log(1-pg) - std::log(pg) - std::log(1-pgl) - std::log(1-pgr) +
+      MCMCLogProposalRatio(old_state, new_state, false) + no_split_log_marginal_likelihood - split_log_marginal_likelihood
+    );
+  }
   // Threshold at 0
   if (log_mh_ratio > 0) {
     log_mh_ratio = 0;
