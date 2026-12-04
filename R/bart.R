@@ -398,7 +398,7 @@ bart <- function(
   }
 
   # Check if there are enough GFR samples to seed num_chains samplers
-  if (num_gfr > 0) {
+  if (is.null(previous_model_json) && (num_gfr > 0)) {
     if (num_chains > num_gfr) {
       stop(
         "num_chains > num_gfr, meaning we do not have enough GFR samples to seed num_chains distinct MCMC chains"
@@ -415,6 +415,18 @@ bart <- function(
   has_prev_model <- !is.null(previous_model_json)
   has_prev_model_index <- !is.null(previous_model_warmstart_sample_num)
   if (has_prev_model) {
+    if (num_gfr > 0) {
+      if (num_mcmc == 0) {
+        stop(
+          "A previous model is being used to initialize this sampler, so `num_mcmc` must be greater than zero"
+        )
+      } else {
+        warning(
+          "A previous model is being used to initialize this sampler, so num_gfr will be ignored and the MCMC sampler will be run from the previous samples"
+        )
+        num_gfr <- 0
+      }
+    }
     previous_bart_model <- createBARTModelFromJsonString(
       previous_model_json
     )

@@ -303,6 +303,7 @@ void Tree::Reset() {
   leaves_.clear();
   leaf_parents_.clear();
   internal_nodes_.clear();
+  deleted_nodes_.clear();
 
   // Set bool / integer variables to default values
   num_nodes = 0;
@@ -338,6 +339,8 @@ void Tree::Init(std::int32_t output_dimension, bool is_log_scale) {
   leaves_.clear();
   leaf_parents_.clear();
   internal_nodes_.clear();
+  deleted_nodes_.clear();
+  num_deleted_nodes = 0;
 
   // Set tree level info
   output_dimension_ = output_dimension;
