@@ -1821,3 +1821,88 @@ class TestBCFBooleanTreatment:
             treatment_effect_forest_params={"num_trees": 5},
         )
         assert m_pi_none.is_sampled()
+
+    def test_bcf_probit_tau0_and_cloglog_rejection(self):
+        import pytest
+        from stochtree import OutcomeModel
+
+        n = 300
+        idx = np.arange(1, n + 1, dtype=float)
+        X = np.column_stack([np.sin(idx), np.cos(idx)])
+        Z = (idx % 2 == 0).astype(float)
+        pi = np.full(n, 0.5)
+        # Deterministic probit DGP with constant probit CATE = +1.4:
+        # for Z=0, latent < 0 ~80%; for Z=1, latent > 0 ~85%.
+        latent = -0.7 + 0.3 * X[:, 0] + 1.4 * Z + 0.9 * np.sin(7.0 * idx)
+        y = (latent > 0.0).astype(float)
+
+        # 1. cloglog-rfx-bcf (#461): BCFModel rejects cloglog link cleanly
+        for outcome_type in ("binary", "ordinal"):
+            with pytest.raises(ValueError, match="cloglog"):
+                BCFModel().sample(
+                    X_train=X[:30],
+                    Z_train=Z[:30],
+                    y_train=y[:30],
+                    propensity_train=pi[:30],
+                    num_gfr=2,
+                    num_mcmc=2,
+                    general_params={
+                        "outcome_model": OutcomeModel(
+                            outcome=outcome_type, link="cloglog"
+                        )
+                    },
+                )
+
+        # 2. bcf-probit-tau0 (#461): with tight tau(X) prior, tau_0 carries the probit CATE
+        m_probit = BCFModel()
+        m_probit.sample(
+            X_train=X,
+            Z_train=Z,
+            y_train=y,
+            propensity_train=pi,
+            num_gfr=5,
+            num_burnin=60,
+            num_mcmc=60,
+            general_params={
+                "random_seed": 1,
+                "propensity_covariate": "none",
+                "adaptive_coding": False,
+                "outcome_model": OutcomeModel(outcome="binary", link="probit"),
+            },
+            prognostic_forest_params={"num_trees": 15},
+            treatment_effect_forest_params={
+                "num_trees": 5,
+                "sample_intercept": True,
+                "sample_sigma2_leaf": False,
+                "sigma2_leaf_init": 1e-6,
+            },
+        )
+        # Before fix, tau_0_samples stayed near 0 (~0.05); with fix, concentrates > 0.8
+        assert float(m_probit.tau_0_samples[0].mean()) > 0.8
+        assert float(m_probit.tau_hat_train.mean()) > 0.8
+
+        # 3. Extreme probit linear predictors (|eta| > 8.3) stay finite in BCFModel
+        group = np.repeat(np.arange(4, dtype=int), 20)
+        m_ext = BCFModel()
+        m_ext.sample(
+            X_train=X[:80],
+            Z_train=Z[:80],
+            y_train=y[:80],
+            propensity_train=pi[:80],
+            rfx_group_ids_train=group,
+            num_gfr=3,
+            num_burnin=5,
+            num_mcmc=5,
+            general_params={
+                "random_seed": 2,
+                "propensity_covariate": "none",
+                "outcome_model": OutcomeModel(outcome="binary", link="probit"),
+            },
+            prognostic_forest_params={"num_trees": 10},
+            treatment_effect_forest_params={"num_trees": 5},
+            random_effects_params={
+                "model_spec": "intercept_only",
+                "working_parameter_prior_mean": 5.0,
+            },
+        )
+        assert np.all(np.isfinite(m_ext.y_hat_train))

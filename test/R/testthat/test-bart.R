@@ -1912,3 +1912,71 @@ test_that("BART handles logical/1-level categorical columns, non-integer 2-value
     "leaf_basis_test must be provided"
   )
 })
+
+test_that("BART cloglog preserves caller class label offset and probit handles extreme eta", {
+  skip_on_cran()
+
+  # 1. cloglog-class-label-offset (#461): 0-based ordinal (0,1,2) and 1-based binary (1,2)
+  n <- 90
+  x0 <- seq(0.01, 0.99, length.out = n)
+  X <- cbind(x0, sin(2 * pi * x0))
+  y_ord0 <- ifelse(x0 < 1 / 3, 0, ifelse(x0 < 2 / 3, 1, 2))
+  y_bin1 <- as.numeric(y_ord0 > 0) + 1
+
+  specs <- list(
+    list(outcome = "ordinal", y = y_ord0, vals = c(0, 1, 2)),
+    list(outcome = "ordinal", y = y_ord0 + 1, vals = c(1, 2, 3)),
+    list(outcome = "binary", y = y_bin1 - 1, vals = c(0, 1)),
+    list(outcome = "binary", y = y_bin1, vals = c(1, 2))
+  )
+  for (spec in specs) {
+    m <- bart(
+      X_train = X,
+      y_train = spec$y,
+      num_gfr = 5,
+      num_burnin = 10,
+      num_mcmc = 15,
+      general_params = list(
+        random_seed = 1,
+        outcome_model = OutcomeModel(outcome = spec$outcome, link = "cloglog")
+      ),
+      mean_forest_params = list(num_trees = 25)
+    )
+    classes <- predict(m, X = X, terms = "y_hat", scale = "class")
+    set.seed(7)
+    ppd <- sampleBARTPosteriorPredictive(m, X = X, num_draws_per_sample = 2)
+    expect_true(all(unique(as.vector(classes)) %in% spec$vals))
+    expect_true(all(unique(as.vector(ppd)) %in% spec$vals))
+    expect_gt(mean(sweep(classes, 1, spec$y, "==")), 0.85)
+
+    # JSON round-trip (single and combined) preserves cloglog_min_label
+    js <- saveBARTModelToJsonString(m)
+    m_rt <- createBARTModelFromJsonString(js)
+    expect_equal(predict(m_rt, X = X, terms = "y_hat", scale = "class"), classes)
+    m_comb <- createBARTModelFromCombinedJsonString(list(js))
+    expect_equal(predict(m_comb, X = X, terms = "y_hat", scale = "class"), classes)
+  }
+
+  # 2. Extreme probit linear predictors (|eta| > 8.3) stay finite
+  grp <- rep(1:4, each = 20)
+  X_prob <- cbind(seq(-1, 1, length.out = 80), cos(seq_len(80)))
+  y_prob <- as.numeric(seq_len(80) %% 2 == 0)
+  m_prob <- bart(
+    X_train = X_prob,
+    y_train = y_prob,
+    rfx_group_ids_train = grp,
+    num_gfr = 3,
+    num_burnin = 5,
+    num_mcmc = 5,
+    general_params = list(
+      random_seed = 1,
+      outcome_model = OutcomeModel(outcome = "binary", link = "probit")
+    ),
+    mean_forest_params = list(num_trees = 10),
+    random_effects_params = list(
+      model_spec = "intercept_only",
+      working_parameter_prior_mean = 5.0
+    )
+  )
+  expect_true(all(is.finite(m_prob$y_hat_train)))
+})

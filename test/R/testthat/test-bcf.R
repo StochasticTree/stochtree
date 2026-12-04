@@ -1453,3 +1453,84 @@ test_that("BCF handles logical/1-level categorical columns and upfront test-set/
   )
   expect_equal(dim(m_pi_none$y_hat_test), c(10, 2))
 })
+
+test_that("BCF probit includes tau_0 in latent draws and rejects cloglog link", {
+  skip_on_cran()
+
+  n <- 300
+  idx <- seq_len(n)
+  X <- cbind(sin(idx), cos(idx))
+  Z <- as.numeric(idx %% 2 == 0)
+  pi_vec <- rep(0.5, n)
+  latent <- -0.7 + 0.3 * X[, 1] + 1.4 * Z + 0.9 * sin(7 * idx)
+  y <- as.numeric(latent > 0)
+
+  # 1. cloglog-rfx-bcf (#461): bcf() rejects cloglog link cleanly
+  for (outcome_type in c("binary", "ordinal")) {
+    expect_error(
+      bcf(
+        X_train = X[1:30, ],
+        Z_train = Z[1:30],
+        y_train = y[1:30],
+        propensity_train = pi_vec[1:30],
+        num_gfr = 2,
+        num_mcmc = 2,
+        general_params = list(
+          outcome_model = OutcomeModel(outcome = outcome_type, link = "cloglog")
+        )
+      ),
+      "cloglog"
+    )
+  }
+
+  # 2. bcf-probit-tau0 (#461): with tight tau(X) prior, tau_0 carries the probit CATE
+  m_probit <- bcf(
+    X_train = X,
+    Z_train = Z,
+    y_train = y,
+    propensity_train = pi_vec,
+    num_gfr = 5,
+    num_burnin = 60,
+    num_mcmc = 60,
+    general_params = list(
+      random_seed = 1,
+      propensity_covariate = "none",
+      adaptive_coding = FALSE,
+      outcome_model = OutcomeModel(outcome = "binary", link = "probit")
+    ),
+    prognostic_forest_params = list(num_trees = 15),
+    treatment_effect_forest_params = list(
+      num_trees = 5,
+      sample_intercept = TRUE,
+      sample_sigma2_leaf = FALSE,
+      sigma2_leaf_init = 1e-6
+    )
+  )
+  expect_gt(mean(m_probit$tau_0_samples), 0.8)
+  expect_gt(mean(m_probit$tau_hat_train), 0.8)
+
+  # 3. Extreme probit linear predictors (|eta| > 8.3) stay finite in bcf()
+  grp <- rep(1:4, each = 20)
+  m_ext <- bcf(
+    X_train = X[1:80, ],
+    Z_train = Z[1:80],
+    y_train = y[1:80],
+    propensity_train = pi_vec[1:80],
+    rfx_group_ids_train = grp,
+    num_gfr = 3,
+    num_burnin = 5,
+    num_mcmc = 5,
+    general_params = list(
+      random_seed = 2,
+      propensity_covariate = "none",
+      outcome_model = OutcomeModel(outcome = "binary", link = "probit")
+    ),
+    prognostic_forest_params = list(num_trees = 10),
+    treatment_effect_forest_params = list(num_trees = 5),
+    random_effects_params = list(
+      model_spec = "intercept_only",
+      working_parameter_prior_mean = 5.0
+    )
+  )
+  expect_true(all(is.finite(m_ext$y_hat_train)))
+})

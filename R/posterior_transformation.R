@@ -900,6 +900,14 @@ sampleBARTPosteriorPredictive <- function(
       num_posterior_draws *
       num_observations
     ppd_vector <- rbinom(num_ppd_draws, size = 1, prob = bart_preds)
+    if (is_binary_cloglog) {
+      cloglog_min_label <- if (!is.null(model_object$model_params$cloglog_min_label)) {
+        as.integer(model_object$model_params$cloglog_min_label)
+      } else {
+        0L
+      }
+      ppd_vector <- ppd_vector + cloglog_min_label
+    }
 
     # Reshape data
     if (ppd_draw_multiplier > 1) {
@@ -928,6 +936,12 @@ sampleBARTPosteriorPredictive <- function(
 
     # Sample from the posterior predictive distribution
     num_categories <- model_object$model_params$cloglog_num_categories
+    cloglog_min_label <- if (!is.null(model_object$model_params$cloglog_min_label)) {
+      as.integer(model_object$model_params$cloglog_min_label)
+    } else {
+      1L
+    }
+    categories <- seq.int(0L, num_categories - 1L) + cloglog_min_label
     num_posterior_draws <- model_object$model_params$num_samples
     num_observations <- nrow(X)
     if (is.null(num_draws_per_sample)) {
@@ -939,7 +953,7 @@ sampleBARTPosteriorPredictive <- function(
       ppd_draw_multiplier <- num_draws_per_sample
     }
     ppd_vector <- apply(bart_preds, c(1, 3), function(x) {
-      sample(1:num_categories, ppd_draw_multiplier, replace = T, prob = x)
+      sample(categories, ppd_draw_multiplier, replace = T, prob = x)
     })
 
     # Reshape data

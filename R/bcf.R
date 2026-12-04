@@ -486,6 +486,9 @@ bcf <- function(
       outcome_model$link
     ))
   }
+  if (link_is_cloglog) {
+    stop("bcf() does not currently support the cloglog link")
+  }
 
   # Handle random effects specification
   if (!is.character(rfx_model_spec)) {
@@ -2005,6 +2008,10 @@ bcf <- function(
           forest_dataset_train
         )
         outcome_pred <- mu_forest_pred + tau_forest_pred
+        if (sample_tau_0) {
+          outcome_pred <- outcome_pred +
+            as.numeric(as.matrix(tau_basis_train) %*% matrix(tau_0, ncol = 1))
+        }
         if (has_rfx) {
           rfx_pred <- rfx_model$predict(
             rfx_dataset_train,
@@ -2013,6 +2020,8 @@ bcf <- function(
           outcome_pred <- outcome_pred + rfx_pred
         }
         eta_pred <- outcome_pred + y_bar_train
+        .p_min <- .Machine$double.xmin
+        .p_max <- 1.0 - .Machine$double.eps
         if (!is.null(observation_weights)) {
           w_pos <- observation_weights > 0
           y0_mask <- (y_train == 0) & w_pos
@@ -2021,8 +2030,8 @@ bcf <- function(
           mu1 <- eta_pred[y1_mask]
           sqrt_w0 <- sqrt(observation_weights[y0_mask])
           sqrt_w1 <- sqrt(observation_weights[y1_mask])
-          u0 <- runif(sum(y0_mask), 0, pnorm(-mu0 * sqrt_w0))
-          u1 <- runif(sum(y1_mask), pnorm(-mu1 * sqrt_w1), 1)
+          u0 <- pmin(pmax(runif(sum(y0_mask), 0, pmax(pnorm(-mu0 * sqrt_w0), .p_min)), .p_min), .p_max)
+          u1 <- pmin(pmax(runif(sum(y1_mask), pmin(pnorm(-mu1 * sqrt_w1), .p_max), 1), .p_min), .p_max)
           resid_train[y0_mask] <- mu0 + qnorm(u0) / sqrt_w0
           resid_train[y1_mask] <- mu1 + qnorm(u1) / sqrt_w1
           if (!all(w_pos)) {
@@ -2031,8 +2040,8 @@ bcf <- function(
         } else {
           mu0 <- eta_pred[y_train == 0]
           mu1 <- eta_pred[y_train == 1]
-          u0 <- runif(sum(y_train == 0), 0, pnorm(0 - mu0))
-          u1 <- runif(sum(y_train == 1), pnorm(0 - mu1), 1)
+          u0 <- pmin(pmax(runif(sum(y_train == 0), 0, pmax(pnorm(0 - mu0), .p_min)), .p_min), .p_max)
+          u1 <- pmin(pmax(runif(sum(y_train == 1), pmin(pnorm(0 - mu1), .p_max), 1), .p_min), .p_max)
           resid_train[y_train == 0] <- mu0 + qnorm(u0)
           resid_train[y_train == 1] <- mu1 + qnorm(u1)
         }
@@ -2825,6 +2834,10 @@ bcf <- function(
             forest_dataset_train
           )
           outcome_pred <- mu_forest_pred + tau_forest_pred
+          if (sample_tau_0) {
+            outcome_pred <- outcome_pred +
+              as.numeric(as.matrix(tau_basis_train) %*% matrix(tau_0, ncol = 1))
+          }
           if (has_rfx) {
             rfx_pred <- rfx_model$predict(
               rfx_dataset_train,
@@ -2833,6 +2846,8 @@ bcf <- function(
             outcome_pred <- outcome_pred + rfx_pred
           }
           eta_pred <- outcome_pred + y_bar_train
+          .p_min <- .Machine$double.xmin
+          .p_max <- 1.0 - .Machine$double.eps
           if (!is.null(observation_weights)) {
             w_pos <- observation_weights > 0
             y0_mask <- (y_train == 0) & w_pos
@@ -2841,8 +2856,8 @@ bcf <- function(
             mu1 <- eta_pred[y1_mask]
             sqrt_w0 <- sqrt(observation_weights[y0_mask])
             sqrt_w1 <- sqrt(observation_weights[y1_mask])
-            u0 <- runif(sum(y0_mask), 0, pnorm(-mu0 * sqrt_w0))
-            u1 <- runif(sum(y1_mask), pnorm(-mu1 * sqrt_w1), 1)
+            u0 <- pmin(pmax(runif(sum(y0_mask), 0, pmax(pnorm(-mu0 * sqrt_w0), .p_min)), .p_min), .p_max)
+            u1 <- pmin(pmax(runif(sum(y1_mask), pmin(pnorm(-mu1 * sqrt_w1), .p_max), 1), .p_min), .p_max)
             resid_train[y0_mask] <- mu0 + qnorm(u0) / sqrt_w0
             resid_train[y1_mask] <- mu1 + qnorm(u1) / sqrt_w1
             if (!all(w_pos)) {
@@ -2851,8 +2866,8 @@ bcf <- function(
           } else {
             mu0 <- eta_pred[y_train == 0]
             mu1 <- eta_pred[y_train == 1]
-            u0 <- runif(sum(y_train == 0), 0, pnorm(0 - mu0))
-            u1 <- runif(sum(y_train == 1), pnorm(0 - mu1), 1)
+            u0 <- pmin(pmax(runif(sum(y_train == 0), 0, pmax(pnorm(0 - mu0), .p_min)), .p_min), .p_max)
+            u1 <- pmin(pmax(runif(sum(y_train == 1), pmin(pnorm(0 - mu1), .p_max), 1), .p_min), .p_max)
             resid_train[y_train == 0] <- mu0 + qnorm(u0)
             resid_train[y_train == 1] <- mu1 + qnorm(u1)
           }

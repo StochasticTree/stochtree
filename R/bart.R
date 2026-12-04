@@ -1208,8 +1208,9 @@ bart <- function(
     y_std_train <- 1
     standardize <- FALSE
 
-    # Remap outcomes to start from 0
-    resid_train <- as.numeric(y_train - min(unique_outcomes))
+    # Remap outcomes to start from 0 and record caller's minimum label
+    cloglog_min_label <- as.integer(min(unique_outcomes))
+    resid_train <- as.numeric(y_train - cloglog_min_label)
     cloglog_num_categories <- max(resid_train) + 1
     if (
       has_prev_model &&
@@ -1708,6 +1709,8 @@ bart <- function(
             outcome_pred <- outcome_pred + rfx_pred
           }
           eta_pred <- outcome_pred + y_bar_train
+          .p_min <- .Machine$double.xmin
+          .p_max <- 1.0 - .Machine$double.eps
           if (!is.null(observation_weights)) {
             w_pos <- observation_weights > 0
             y0_mask <- (y_train == 0) & w_pos
@@ -1716,8 +1719,8 @@ bart <- function(
             mu1 <- eta_pred[y1_mask]
             sqrt_w0 <- sqrt(observation_weights[y0_mask])
             sqrt_w1 <- sqrt(observation_weights[y1_mask])
-            u0 <- runif(sum(y0_mask), 0, pnorm(-mu0 * sqrt_w0))
-            u1 <- runif(sum(y1_mask), pnorm(-mu1 * sqrt_w1), 1)
+            u0 <- pmin(pmax(runif(sum(y0_mask), 0, pmax(pnorm(-mu0 * sqrt_w0), .p_min)), .p_min), .p_max)
+            u1 <- pmin(pmax(runif(sum(y1_mask), pmin(pnorm(-mu1 * sqrt_w1), .p_max), 1), .p_min), .p_max)
             resid_train[y0_mask] <- mu0 + qnorm(u0) / sqrt_w0
             resid_train[y1_mask] <- mu1 + qnorm(u1) / sqrt_w1
             if (!all(w_pos)) {
@@ -1726,8 +1729,8 @@ bart <- function(
           } else {
             mu0 <- eta_pred[y_train == 0]
             mu1 <- eta_pred[y_train == 1]
-            u0 <- runif(sum(y_train == 0), 0, pnorm(0 - mu0))
-            u1 <- runif(sum(y_train == 1), pnorm(0 - mu1), 1)
+            u0 <- pmin(pmax(runif(sum(y_train == 0), 0, pmax(pnorm(0 - mu0), .p_min)), .p_min), .p_max)
+            u1 <- pmin(pmax(runif(sum(y_train == 1), pmin(pnorm(0 - mu1), .p_max), 1), .p_min), .p_max)
             resid_train[y_train == 0] <- mu0 + qnorm(u0)
             resid_train[y_train == 1] <- mu1 + qnorm(u1)
           }
@@ -2214,6 +2217,8 @@ bart <- function(
               outcome_pred <- outcome_pred + rfx_pred
             }
             eta_pred <- outcome_pred + y_bar_train
+            .p_min <- .Machine$double.xmin
+            .p_max <- 1.0 - .Machine$double.eps
             if (!is.null(observation_weights)) {
               w_pos <- observation_weights > 0
               y0_mask <- (y_train == 0) & w_pos
@@ -2222,8 +2227,8 @@ bart <- function(
               mu1 <- eta_pred[y1_mask]
               sqrt_w0 <- sqrt(observation_weights[y0_mask])
               sqrt_w1 <- sqrt(observation_weights[y1_mask])
-              u0 <- runif(sum(y0_mask), 0, pnorm(-mu0 * sqrt_w0))
-              u1 <- runif(sum(y1_mask), pnorm(-mu1 * sqrt_w1), 1)
+              u0 <- pmin(pmax(runif(sum(y0_mask), 0, pmax(pnorm(-mu0 * sqrt_w0), .p_min)), .p_min), .p_max)
+              u1 <- pmin(pmax(runif(sum(y1_mask), pmin(pnorm(-mu1 * sqrt_w1), .p_max), 1), .p_min), .p_max)
               resid_train[y0_mask] <- mu0 + qnorm(u0) / sqrt_w0
               resid_train[y1_mask] <- mu1 + qnorm(u1) / sqrt_w1
               if (!all(w_pos)) {
@@ -2232,8 +2237,8 @@ bart <- function(
             } else {
               mu0 <- eta_pred[y_train == 0]
               mu1 <- eta_pred[y_train == 1]
-              u0 <- runif(sum(y_train == 0), 0, pnorm(0 - mu0))
-              u1 <- runif(sum(y_train == 1), pnorm(0 - mu1), 1)
+              u0 <- pmin(pmax(runif(sum(y_train == 0), 0, pmax(pnorm(0 - mu0), .p_min)), .p_min), .p_max)
+              u1 <- pmin(pmax(runif(sum(y_train == 1), pmin(pnorm(0 - mu1), .p_max), 1), .p_min), .p_max)
               resid_train[y_train == 0] <- mu0 + qnorm(u0)
               resid_train[y_train == 1] <- mu1 + qnorm(u1)
             }
@@ -2532,6 +2537,11 @@ bart <- function(
       link_is_cloglog,
       cloglog_num_categories,
       0
+    ),
+    "cloglog_min_label" = ifelse(
+      link_is_cloglog,
+      cloglog_min_label,
+      0L
     ),
     "rfx_model_spec" = rfx_model_spec
   )
@@ -3004,7 +3014,19 @@ predict.bartmodel <- function(
   # Convert probabilities to classes if requested
   if (class_scale) {
     if (is_ordinal_cloglog) {
-      y_hat <- apply(y_hat, c(1, 3), which.max)
+      cloglog_min_label <- if (!is.null(object$model_params$cloglog_min_label)) {
+        as.integer(object$model_params$cloglog_min_label)
+      } else {
+        1L
+      }
+      y_hat <- apply(y_hat, c(1, 3), which.max) - 1L + cloglog_min_label
+    } else if (is_binary_cloglog) {
+      cloglog_min_label <- if (!is.null(object$model_params$cloglog_min_label)) {
+        as.integer(object$model_params$cloglog_min_label)
+      } else {
+        0L
+      }
+      y_hat <- ifelse(y_hat < 0.5, 0L, 1L) + cloglog_min_label
     } else {
       y_hat <- ifelse(y_hat < 0.5, 0, 1)
     }
@@ -3721,6 +3743,14 @@ saveBARTModelToJson <- function(object) {
       "cloglog_num_categories",
       object$model_params$cloglog_num_categories
     )
+    cloglog_min_label_out <- if (!is.null(object$model_params$cloglog_min_label)) {
+      as.integer(object$model_params$cloglog_min_label)
+    } else if (object$model_params$outcome_model$outcome == "ordinal") {
+      1L
+    } else {
+      0L
+    }
+    jsonobj$add_integer("cloglog_min_label", cloglog_min_label_out)
     if (object$model_params$outcome_model$outcome == "ordinal") {
       for (i in 1:(object$model_params$cloglog_num_categories - 1)) {
         jsonobj$add_vector(
@@ -3997,8 +4027,22 @@ createBARTModelFromJson <- function(json_object) {
   if (model_params[["outcome_model"]]$link == "cloglog") {
     cloglog_num_categories <- json_object$get_scalar("cloglog_num_categories")
     model_params[["cloglog_num_categories"]] <- cloglog_num_categories
+    if (has_field("cloglog_min_label")) {
+      model_params[["cloglog_min_label"]] <- as.integer(
+        json_object$get_scalar("cloglog_min_label")
+      )
+    } else {
+      model_params[["cloglog_min_label"]] <- if (
+        model_params[["outcome_model"]]$outcome == "ordinal"
+      ) {
+        1L
+      } else {
+        0L
+      }
+    }
   } else {
     model_params[["cloglog_num_categories"]] <- 0
+    model_params[["cloglog_min_label"]] <- 0L
   }
 
   output[["model_params"]] <- model_params
@@ -4315,8 +4359,22 @@ createBARTModelFromCombinedJson <- function(json_object_list) {
       "cloglog_num_categories"
     )
     model_params[["cloglog_num_categories"]] <- cloglog_num_categories
+    if (has_field("cloglog_min_label")) {
+      model_params[["cloglog_min_label"]] <- as.integer(
+        json_object_default$get_scalar("cloglog_min_label")
+      )
+    } else {
+      model_params[["cloglog_min_label"]] <- if (
+        model_params[["outcome_model"]]$outcome == "ordinal"
+      ) {
+        1L
+      } else {
+        0L
+      }
+    }
   } else {
     model_params[["cloglog_num_categories"]] <- 0
+    model_params[["cloglog_min_label"]] <- 0L
   }
 
   # Combine values that are sample-specific
@@ -4667,8 +4725,22 @@ createBARTModelFromCombinedJsonString <- function(json_string_list) {
       "cloglog_num_categories"
     )
     model_params[["cloglog_num_categories"]] <- cloglog_num_categories
+    if (has_field("cloglog_min_label")) {
+      model_params[["cloglog_min_label"]] <- as.integer(
+        json_object_default$get_scalar("cloglog_min_label")
+      )
+    } else {
+      model_params[["cloglog_min_label"]] <- if (
+        model_params[["outcome_model"]]$outcome == "ordinal"
+      ) {
+        1L
+      } else {
+        0L
+      }
+    }
   } else {
     model_params[["cloglog_num_categories"]] <- 0
+    model_params[["cloglog_min_label"]] <- 0L
   }
 
   # Combine values that are sample-specific

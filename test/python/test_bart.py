@@ -2604,3 +2604,82 @@ class TestBARTCloglog:
 
 
 
+    def test_cloglog_class_label_offset_and_probit_extreme_eta(self):
+        import json
+
+        # 1. cloglog-class-label-offset (#461): 0-based ordinal (0,1,2) and 1-based binary (1,2)
+        n = 90
+        x0 = np.linspace(0.01, 0.99, n)
+        X = np.column_stack([x0, np.sin(2.0 * np.pi * x0)])
+        y_ord0 = np.digitize(x0, [1.0 / 3.0, 2.0 / 3.0]).astype(float)  # 0, 1, 2
+        y_bin1 = ((y_ord0 > 0).astype(float) + 1.0)  # 1, 2
+
+        for outcome_type, y_vec, expected_vals in (
+            ("ordinal", y_ord0, [0, 1, 2]),
+            ("ordinal", y_ord0 + 1.0, [1, 2, 3]),
+            ("binary", y_bin1 - 1.0, [0, 1]),
+            ("binary", y_bin1, [1, 2]),
+        ):
+            m = BARTModel()
+            m.sample(
+                X_train=X,
+                y_train=y_vec,
+                num_gfr=5,
+                num_burnin=10,
+                num_mcmc=15,
+                general_params={
+                    "random_seed": 1,
+                    "outcome_model": OutcomeModel(outcome=outcome_type, link="cloglog"),
+                },
+                mean_forest_params={"num_trees": 25},
+            )
+            classes = m.predict(X=X, terms="y_hat", scale="class")
+            np.random.seed(7)
+            ppd = m.sample_posterior_predictive(X=X, num_draws_per_sample=2)
+            assert set(np.unique(classes).tolist()).issubset(set(expected_vals))
+            assert set(np.unique(ppd).tolist()).issubset(set(expected_vals))
+            assert float(np.mean(classes == y_vec[:, None])) > 0.85
+
+            # JSON round-trip (single and string-list) preserves cloglog_min_label
+            js = m.to_json()
+            m_rt = BARTModel()
+            m_rt.from_json(js)
+            np.testing.assert_array_equal(
+                m_rt.predict(X=X, terms="y_hat", scale="class"), classes
+            )
+            m_list = BARTModel()
+            m_list.from_json_string_list([js])
+            np.testing.assert_array_equal(
+                m_list.predict(X=X, terms="y_hat", scale="class"), classes
+            )
+
+            # Backward compatibility when cloglog_min_label is absent from legacy JSON
+            raw = json.loads(js)
+            del raw["cloglog_min_label"]
+            m_legacy = BARTModel()
+            m_legacy.from_json(json.dumps(raw))
+            assert m_legacy.cloglog_min_label == (1 if outcome_type == "ordinal" else 0)
+
+        # 2. Extreme probit linear predictors (|eta| > 8.3) stay finite without OverflowError
+        group = np.repeat(np.arange(4, dtype=int), 20)
+        X_prob = np.column_stack([np.linspace(-1.0, 1.0, 80), np.cos(np.arange(80, dtype=float))])
+        y_prob = (np.arange(80) % 2).astype(float)
+        m_prob = BARTModel()
+        m_prob.sample(
+            X_train=X_prob,
+            y_train=y_prob,
+            rfx_group_ids_train=group,
+            num_gfr=3,
+            num_burnin=5,
+            num_mcmc=5,
+            general_params={
+                "random_seed": 1,
+                "outcome_model": OutcomeModel(outcome="binary", link="probit"),
+            },
+            mean_forest_params={"num_trees": 10},
+            random_effects_params={
+                "model_spec": "intercept_only",
+                "working_parameter_prior_mean": 5.0,
+            },
+        )
+        assert np.all(np.isfinite(m_prob.y_hat_train))
