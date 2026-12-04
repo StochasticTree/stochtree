@@ -1011,3 +1011,159 @@ class TestRandomEffects:
 
 
 
+    def test_unseen_rfx_group_ids_rejected_without_mutating_label_map(self):
+        import json
+        import pytest
+
+        n = 30
+        group = np.repeat(np.array([3, 5, 9], dtype=int), 10)
+        idx = np.arange(1, n + 1, dtype=float)
+        X = np.column_stack([np.sin(idx), np.cos(idx)])
+        Z = (idx % 2 == 0).astype(float)
+        pi = np.full(n, 0.5)
+        y = np.repeat([-5.0, 0.0, 5.0], 10) + 0.5 * Z + 0.1 * np.sin(3.0 * idx)
+
+        expected_map = {"keys": [3, 5, 9], "values": [0, 1, 2]}
+        X_new = np.full((5, 2), 0.5)
+        Z_new = np.array([0.0, 1.0, 0.0, 1.0, 0.0])
+        pi_new = np.full(5, 0.5)
+        unseen_groups = np.array([3, 5, 9, 4, 100], dtype=int)
+        valid_groups = np.array([3, 5, 9, 3, 5], dtype=int)
+
+        # 1. BARTModel (live and deserialized via from_json)
+        bart_model = BARTModel()
+        bart_model.sample(
+            X_train=X,
+            y_train=y,
+            rfx_group_ids_train=group,
+            num_gfr=2,
+            num_burnin=0,
+            num_mcmc=4,
+            general_params={"random_seed": 1},
+            random_effects_params={"model_spec": "intercept_only"},
+        )
+        bart_reloaded = BARTModel()
+        bart_reloaded.from_json(bart_model.to_json())
+
+        for m in (bart_model, bart_reloaded):
+            assert (
+                json.loads(m.to_json())["random_effects"]["random_effect_label_mapper_0"]
+                == expected_map
+            )
+            for terms in ("rfx", "y_hat", "mean_forest", "all"):
+                with pytest.raises(ValueError, match="rfx_group_ids_train"):
+                    m.predict(X=X_new, rfx_group_ids=unseen_groups, terms=terms)
+            with pytest.raises(ValueError, match="rfx_group_ids_train"):
+                m.compute_contrast(
+                    X_0=X_new,
+                    X_1=X_new,
+                    rfx_group_ids_0=valid_groups,
+                    rfx_group_ids_1=unseen_groups,
+                )
+            with pytest.raises(ValueError, match="rfx_group_ids_train"):
+                m.compute_posterior_interval(
+                    X=X_new, rfx_group_ids=unseen_groups, terms="rfx"
+                )
+            with pytest.raises(ValueError, match="rfx_group_ids_train"):
+                m.sample_posterior_predictive(
+                    X=X_new, rfx_group_ids=unseen_groups, num_draws_per_sample=2
+                )
+            assert (
+                json.loads(m.to_json())["random_effects"]["random_effect_label_mapper_0"]
+                == expected_map
+            )
+
+        # Missing rfx_group_ids when terms="y_hat" raises ValueError rather than UnboundLocalError
+        with pytest.raises(ValueError, match="rfx_group_ids"):
+            bart_model.predict(X=X_new, terms="y_hat")
+
+        # 2. BCFModel (live and deserialized via from_json)
+        bcf_model = BCFModel()
+        bcf_model.sample(
+            X_train=X,
+            Z_train=Z,
+            y_train=y,
+            propensity_train=pi,
+            rfx_group_ids_train=group,
+            num_gfr=2,
+            num_burnin=0,
+            num_mcmc=4,
+            general_params={"random_seed": 1, "propensity_covariate": "none"},
+            random_effects_params={"model_spec": "intercept_only"},
+        )
+        bcf_reloaded = BCFModel()
+        bcf_reloaded.from_json(bcf_model.to_json())
+
+        for m in (bcf_model, bcf_reloaded):
+            assert (
+                json.loads(m.to_json())["random_effects"]["random_effect_label_mapper_0"]
+                == expected_map
+            )
+            for terms in ("rfx", "y_hat", "mu", "all"):
+                with pytest.raises(ValueError, match="rfx_group_ids_train"):
+                    m.predict(
+                        X=X_new,
+                        Z=Z_new,
+                        propensity=pi_new,
+                        rfx_group_ids=unseen_groups,
+                        terms=terms,
+                    )
+            with pytest.raises(ValueError, match="rfx_group_ids_train"):
+                m.compute_contrast(
+                    X_0=X_new,
+                    X_1=X_new,
+                    Z_0=Z_new,
+                    Z_1=Z_new,
+                    propensity_0=pi_new,
+                    propensity_1=pi_new,
+                    rfx_group_ids_0=valid_groups,
+                    rfx_group_ids_1=unseen_groups,
+                )
+            with pytest.raises(ValueError, match="rfx_group_ids_train"):
+                m.compute_posterior_interval(
+                    X=X_new,
+                    Z=Z_new,
+                    propensity=pi_new,
+                    rfx_group_ids=unseen_groups,
+                    terms="rfx",
+                )
+            with pytest.raises(ValueError, match="rfx_group_ids_train"):
+                m.sample_posterior_predictive(
+                    X=X_new,
+                    Z=Z_new,
+                    propensity=pi_new,
+                    rfx_group_ids=unseen_groups,
+                    num_draws_per_sample=2,
+                )
+            assert (
+                json.loads(m.to_json())["random_effects"]["random_effect_label_mapper_0"]
+                == expected_map
+            )
+
+        # 3. Low-level RandomEffectsContainer and RandomEffectsModel
+        with pytest.raises(ValueError):
+            bart_model.rfx_container.map_group_id_to_array_index(4)
+        with pytest.raises(ValueError):
+            bart_model.rfx_container.map_group_ids_to_array_indices(unseen_groups)
+        with pytest.raises(ValueError):
+            bart_model.rfx_container.predict(unseen_groups, np.ones((5, 1)))
+        with pytest.raises(RuntimeError):
+            bart_model.rfx_container.rfx_label_mapper_cpp.MapGroupIdToArrayIndex(4)
+        assert (
+            json.loads(bart_model.to_json())["random_effects"][
+                "random_effect_label_mapper_0"
+            ]
+            == expected_map
+        )
+
+        rfx_tracker = RandomEffectsTracker(group)
+        rfx_model = RandomEffectsModel(1, 3)
+        rfx_model.set_working_parameter(np.ones(1))
+        rfx_model.set_group_parameters(np.array([[-5.0, 0.0, 5.0]]))
+        rfx_model.set_working_parameter_covariance(np.ones((1, 1)))
+        rfx_model.set_group_parameter_covariance(np.ones((1, 1)))
+        rfx_unseen_ds = RandomEffectsDataset()
+        rfx_unseen_ds.add_group_labels(unseen_groups)
+        rfx_unseen_ds.add_basis(np.ones((5, 1)))
+        with pytest.raises(RuntimeError):
+            rfx_model.predict(rfx_unseen_ds, rfx_tracker)

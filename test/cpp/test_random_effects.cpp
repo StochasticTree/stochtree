@@ -404,3 +404,51 @@ TEST(RandomEffects, VarianceWeightedPosteriors) {
   EXPECT_NEAR(work_var(0, 0), 1.0 / 3.0, 1e-12);
   EXPECT_NEAR(work_mean(0), 3.0, 1e-12);
 }
+
+TEST(RandomEffects, UnseenGroupIdThrowsWithoutMutatingMaps) {
+  std::vector<int32_t> train_groups {3, 3, 5, 5, 9, 9};
+  std::vector<double> train_basis(train_groups.size(), 1.0);
+
+  StochTree::RandomEffectsTracker tracker(train_groups);
+  StochTree::LabelMapper label_mapper(tracker.GetLabelMap());
+
+  StochTree::MultivariateRegressionRandomEffectsModel model(1, 3);
+  Eigen::VectorXd alpha(1);
+  alpha << 1.0;
+  Eigen::MatrixXd xi(1, 3);
+  xi << -5.0, 0.0, 5.0;
+  Eigen::MatrixXd cov(1, 1);
+  cov << 1.0;
+  model.SetWorkingParameter(alpha);
+  model.SetGroupParameters(xi);
+  model.SetWorkingParameterCovariance(cov);
+  model.SetGroupParameterCovariance(cov);
+
+  StochTree::RandomEffectsContainer container(1, 3);
+  container.AddSample(model);
+
+  nlohmann::json map_json_before = label_mapper.to_json();
+
+  // Direct unseen lookups throw std::runtime_error and leave both maps unchanged
+  for (int32_t bad_id : {0, 4, 100}) {
+    EXPECT_THROW(label_mapper.CategoryNumber(bad_id), std::runtime_error);
+    EXPECT_THROW(tracker.CategoryNumber(bad_id), std::runtime_error);
+  }
+
+  // Container::Predict and Model::Predict on unseen labels also throw without mutating maps
+  std::vector<int32_t> unseen_groups {3, 4, 100};
+  std::vector<double> unseen_basis(unseen_groups.size(), 1.0);
+  StochTree::RandomEffectsDataset unseen_dataset;
+  unseen_dataset.AddGroupLabels(unseen_groups);
+  unseen_dataset.AddBasis(unseen_basis.data(), 3, 1, true);
+  std::vector<double> pred_out(3, 0.0);
+
+  EXPECT_THROW(container.Predict(unseen_dataset, label_mapper, pred_out), std::runtime_error);
+  EXPECT_THROW(model.Predict(unseen_dataset, tracker), std::runtime_error);
+
+  EXPECT_EQ(label_mapper.Map().size(), 3u);
+  EXPECT_EQ(label_mapper.Keys().size(), 3u);
+  EXPECT_EQ(tracker.GetLabelMap().size(), 3u);
+  EXPECT_EQ(label_mapper.to_json(), map_json_before);
+}
+

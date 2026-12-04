@@ -41,7 +41,7 @@ class RandomEffectsTracker {
   inline data_size_t CategoryEnd(int category_id) {return category_sample_tracker_->CategoryEnd(category_id);}
   inline data_size_t CategorySize(int category_id) {return category_sample_tracker_->CategorySize(category_id);}
   inline int32_t NumCategories() {return num_categories_;}
-  inline int32_t CategoryNumber(int32_t category_id) {return category_sample_tracker_->CategoryNumber(category_id);}
+  inline int32_t CategoryNumber(int32_t category_id) const {return category_sample_tracker_->CategoryNumber(category_id);}
   SampleCategoryMapper* GetSampleCategoryMapper() {return sample_category_mapper_.get();}
   CategorySampleTracker* GetCategorySampleTracker() {return category_sample_tracker_.get();}
   std::vector<data_size_t>::iterator UnsortedNodeBeginIterator(int category_id);
@@ -84,14 +84,19 @@ class LabelMapper {
   ~LabelMapper() {}
   void LoadFromLabelMap(std::map<int32_t, int32_t> label_map) {
     label_map_ = label_map;
+    keys_.clear();
     for (const auto& [key, value] : label_map) keys_.push_back(key);
   }
-  bool ContainsLabel(int32_t category_id) {
+  bool ContainsLabel(int32_t category_id) const {
     auto pos = label_map_.find(category_id);
     return pos != label_map_.end();
   }
-  int32_t CategoryNumber(int32_t category_id) {
-    return label_map_[category_id];
+  int32_t CategoryNumber(int32_t category_id) const {
+    auto pos = label_map_.find(category_id);
+    if (pos == label_map_.end()) {
+      Log::Fatal("Group ID %d was not present in the training set", category_id);
+    }
+    return pos->second;
   }
   void SaveToJsonFile(std::string filename) {
     nlohmann::json model_json = this->to_json();

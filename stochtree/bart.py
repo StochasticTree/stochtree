@@ -2284,11 +2284,15 @@ class BARTModel:
             mean_forest_predictions = mean_pred_raw * self.y_std + self.y_bar
 
         # Random effects data checks
-        if predict_rfx and rfx_group_ids is None:
+        if (predict_rfx or predict_rfx_intermediate) and rfx_group_ids is None:
             raise ValueError(
                 "Random effect group labels (rfx_group_ids) must be provided for this model"
             )
-        if predict_rfx and rfx_basis is None and not rfx_intercept:
+        if (
+            (predict_rfx or predict_rfx_intermediate)
+            and rfx_basis is None
+            and not rfx_intercept
+        ):
             raise ValueError(
                 "Random effects basis (rfx_basis) must be provided for this model"
             )
@@ -2299,7 +2303,11 @@ class BARTModel:
                 )
 
         # Convert rfx_group_ids to their corresponding array position indices in the random effects parameter sample arrays
-        if rfx_group_ids is not None:
+        if has_rfx and rfx_group_ids is not None:
+            if not np.all(np.isin(rfx_group_ids, self.rfx_container.rfx_group_ids)):
+                raise ValueError(
+                    "All random effect group labels provided in rfx_group_ids must be present in rfx_group_ids_train"
+                )
             rfx_group_id_indices = self.rfx_container.map_group_ids_to_array_indices(
                 rfx_group_ids
             )
