@@ -1269,10 +1269,6 @@ static inline void AccumulateSuffStatProposed(
   ColumnVector& residual, double global_variance, TreeSplit& split, int tree_num, int leaf_num, int split_feature, int num_threads,
   SuffStatConstructorArgs&... suff_stat_args
 ) {
-  (void)global_variance;
-  (void)num_threads;
-  ((void)suff_stat_args, ...);
-
   // Determine the position of the node's indices in the forest tracking data structure
   int node_begin_index = tracker.UnsortedNodeBegin(tree_num, leaf_num);
   int node_end_index = tracker.UnsortedNodeEnd(tree_num, leaf_num);
