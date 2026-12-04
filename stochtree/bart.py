@@ -534,6 +534,10 @@ class BARTModel:
                 leaf_basis_train = np.expand_dims(leaf_basis_train, 1)
         if y_train.ndim == 1:
             y_train = np.expand_dims(y_train, 1)
+        if y_train.ndim != 2 or y_train.shape[1] != 1:
+            raise ValueError(
+                "y_train must be a 1-dimensional numpy array or have one column"
+            )
         if X_test is not None:
             if isinstance(X_test, np.ndarray):
                 if X_test.ndim == 1:
@@ -573,7 +577,11 @@ class BARTModel:
         if leaf_basis_train is not None:
             if leaf_basis_train.shape[0] != X_train.shape[0]:
                 raise ValueError(
-                    "leaf_basis_train and Z_train must have the same number of rows"
+                    "leaf_basis_train and X_train must have the same number of rows"
+                )
+            if X_test is not None and leaf_basis_test is None:
+                raise ValueError(
+                    "leaf_basis_test must be provided when leaf_basis_train and X_test are provided"
                 )
         if y_train.shape[0] != X_train.shape[0]:
             raise ValueError("X_train and y_train must have the same number of rows")
@@ -610,10 +618,18 @@ class BARTModel:
             covs_warning_3 = []
             covs_warning_4 = []
             for i in range(num_cov_orig):
-                # Skip check for variables that are treated as categorical
+                # Skip check for variables that are not treated as continuous numeric
                 x_numeric = True
                 if x_is_df:
-                    if isinstance(X_train.iloc[:, i].dtype, pd.CategoricalDtype):
+                    col = X_train.iloc[:, i]
+                    if (
+                        isinstance(col.dtype, pd.CategoricalDtype)
+                        or pd.api.types.is_bool_dtype(col)
+                        or not (
+                            pd.api.types.is_float_dtype(col)
+                            or pd.api.types.is_integer_dtype(col)
+                        )
+                    ):
                         x_numeric = False
 
                 if x_numeric:
@@ -835,11 +851,11 @@ class BARTModel:
                 [variable_subset_variance.count(i) == 0 for i in original_var_indices]
             ] = 0
 
-        # Set num_features_subsample to default, ncol(X_train), if not already set
+        # Set num_features_subsample to default, ncol(X_train_processed), if not already set
         if num_features_subsample_mean is None:
-            num_features_subsample_mean = X_train.shape[1]
+            num_features_subsample_mean = X_train_processed.shape[1]
         if num_features_subsample_variance is None:
-            num_features_subsample_variance = X_train.shape[1]
+            num_features_subsample_variance = X_train_processed.shape[1]
 
         # Runtime check for multivariate leaf regression
         if sample_sigma2_leaf and self.num_basis > 1:
@@ -1054,6 +1070,8 @@ class BARTModel:
             if self.standardize:
                 self.y_bar = np.squeeze(np.mean(y_train))
                 self.y_std = np.squeeze(np.std(y_train))
+                if self.y_std == 0:
+                    raise ValueError("y_train is constant, so it cannot be standardized")
             else:
                 self.y_bar = 0
                 self.y_std = 1
@@ -1163,6 +1181,10 @@ class BARTModel:
                     raise ValueError(
                         "All random effect group labels provided in rfx_group_ids_test must be present in rfx_group_ids_train"
                     )
+            elif self.has_test:
+                raise ValueError(
+                    "rfx_group_ids_test must be provided when rfx_group_ids_train and X_test are provided"
+                )
 
         # Handle the rfx basis matrices
         self.has_rfx_basis = False

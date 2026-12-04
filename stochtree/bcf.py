@@ -134,7 +134,7 @@ class BCFModel:
             Optional test set of (continuous or binary) treatment assignments.
             Must be provided if `X_test` is provided.
         propensity_test : np.array, optional
-            Optional test set vector of propensity scores. If not provided (but `X_test` and `Z_test` are), this will be estimated from the data.
+            Optional test set vector of propensity scores. Must be provided if `propensity_train` and `X_test` are provided (unless `propensity_covariate` is `'none'`). If `propensity_train` is not provided (and `X_test` and `Z_test` are), this will be estimated from the data.
         rfx_group_ids_test : np.array, optional
             Optional test set group labels used for an additive random effects model. We do not currently support (but plan to in the near future),
             test set evaluation for group labels that were not in the training set.
@@ -740,6 +740,10 @@ class BCFModel:
                 propensity_train = propensity_train.astype(np.float64)
         if y_train.ndim == 1:
             y_train = np.expand_dims(y_train, 1)
+        if y_train.ndim != 2 or y_train.shape[1] != 1:
+            raise ValueError(
+                "y_train must be a 1-dimensional numpy array or have one column"
+            )
         if not np.issubdtype(y_train.dtype, np.float64):
             y_train = y_train.astype(np.float64)
         if X_test is not None:
@@ -778,6 +782,8 @@ class BCFModel:
                 raise ValueError(
                     "X_train and X_test must have the same number of columns"
                 )
+            if Z_test is None:
+                raise ValueError("Z_test must be provided when X_test is provided")
         if Z_test is not None:
             if Z_test.shape[1] != Z_train.shape[1]:
                 raise ValueError(
@@ -815,10 +821,18 @@ class BCFModel:
             covs_warning_3 = []
             covs_warning_4 = []
             for i in range(num_cov_orig):
-                # Skip check for variables that are treated as categorical
+                # Skip check for variables that are not treated as continuous numeric
                 x_numeric = True
                 if x_is_df:
-                    if isinstance(X_train.iloc[:, i].dtype, pd.CategoricalDtype):
+                    col = X_train.iloc[:, i]
+                    if (
+                        isinstance(col.dtype, pd.CategoricalDtype)
+                        or pd.api.types.is_bool_dtype(col)
+                        or not (
+                            pd.api.types.is_float_dtype(col)
+                            or pd.api.types.is_integer_dtype(col)
+                        )
+                    ):
                         x_numeric = False
 
                 if x_numeric:
@@ -1294,8 +1308,16 @@ class BCFModel:
                 self.internal_propensity_model = True
         else:
             self.internal_propensity_model = False
+        if (
+            self.has_test
+            and propensity_covariate != "none"
+            and propensity_test is None
+        ):
+            raise ValueError(
+                "propensity_test must be provided when propensity_train and X_test are provided"
+            )
 
-            # Runtime checks on RFX group ids
+        # Runtime checks on RFX group ids
         self.has_rfx = False
         has_rfx_test = False
         if rfx_group_ids_train is not None:
@@ -1306,6 +1328,10 @@ class BCFModel:
                     raise ValueError(
                         "All random effect group labels provided in rfx_group_ids_test must be present in rfx_group_ids_train"
                     )
+            elif self.has_test:
+                raise ValueError(
+                    "rfx_group_ids_test must be provided when rfx_group_ids_train and X_test are provided"
+                )
 
         # Handle the rfx basis matrices
         self.has_rfx_basis = False
@@ -1468,6 +1494,8 @@ class BCFModel:
             if self.standardize:
                 self.y_bar = np.squeeze(np.mean(y_train))
                 self.y_std = np.squeeze(np.std(y_train))
+                if self.y_std == 0:
+                    raise ValueError("y_train is constant, so it cannot be standardized")
             else:
                 self.y_bar = 0
                 self.y_std = 1

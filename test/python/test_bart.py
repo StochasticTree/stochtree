@@ -2423,5 +2423,184 @@ class TestBARTCloglog:
             dataset.get_auxiliary_data_vector(1), np.full(6, 1.5), rtol=0, atol=1e-15
         )
 
+    def test_bart_gfr_preprocessing_and_validation(self):
+        import warnings
+
+        rng = np.random.default_rng(461)
+        n = 120
+        c = rng.integers(0, 12, size=n)
+        x = rng.uniform(size=n)
+        df_cat = pd.DataFrame({"c": pd.Categorical(c), "x": x})
+        y = (c % 4).astype(float) + 2.0 * x + 0.05 * rng.standard_normal(n)
+
+        # 1. Default num_features_subsample uses post-encoding column count (13, not 2)
+        m_default = BARTModel()
+        m_default.sample(
+            X_train=df_cat,
+            y_train=y,
+            num_gfr=5,
+            num_mcmc=0,
+            general_params={"random_seed": 7},
+            mean_forest_params={"num_trees": 20},
+        )
+        m_explicit = BARTModel()
+        m_explicit.sample(
+            X_train=df_cat,
+            y_train=y,
+            num_gfr=5,
+            num_mcmc=0,
+            general_params={"random_seed": 7},
+            mean_forest_params={"num_trees": 20, "num_features_subsample": 13},
+        )
+        np.testing.assert_allclose(
+            m_default.y_hat_train, m_explicit.y_hat_train, rtol=0, atol=1e-12
+        )
+        split_counts = m_default.forest_container_mean.get_granular_split_counts(
+            m_default.num_covariates
+        )
+        assert (split_counts > 0).sum(axis=2).max() > 2
+
+        # 2. Dropped unsupported column (DateTime) warns and matches fit without it
+        df_date = pd.DataFrame({
+            "x": x,
+            "date": pd.date_range("2020-01-01", periods=n),
+        })
+        with pytest.warns(UserWarning, match="DateTime"):
+            m_date = BARTModel()
+            m_date.sample(
+                X_train=df_date,
+                y_train=y,
+                num_gfr=3,
+                num_mcmc=5,
+                general_params={"random_seed": 11},
+                mean_forest_params={"num_trees": 10},
+            )
+        m_nodate = BARTModel()
+        m_nodate.sample(
+            X_train=df_date[["x"]],
+            y_train=y,
+            num_gfr=3,
+            num_mcmc=5,
+            general_params={"random_seed": 11},
+            mean_forest_params={"num_trees": 10},
+        )
+        np.testing.assert_allclose(
+            m_date.y_hat_train, m_nodate.y_hat_train, rtol=0, atol=1e-12
+        )
+        np.testing.assert_allclose(
+            m_date.predict(df_date, terms="y_hat", type="mean"),
+            m_nodate.predict(df_date[["x"]], terms="y_hat", type="mean"),
+            rtol=0,
+            atol=1e-12,
+        )
+
+        # 3. String (str & object) and 1-level categorical columns + JSON round-trip
+        colors = np.array(["blue", "green", "red"])[c % 3]
+        df_cat3 = pd.DataFrame({"x": x, "color": pd.Categorical(colors)})
+        m_cat3 = BARTModel()
+        m_cat3.sample(
+            X_train=df_cat3,
+            y_train=y,
+            num_gfr=3,
+            num_mcmc=5,
+            general_params={"random_seed": 13},
+            mean_forest_params={"num_trees": 10},
+        )
+        for dtype in ("str", "object"):
+            df_s = pd.DataFrame({"x": x, "color": pd.Series(colors, dtype=dtype)})
+            m_s = BARTModel()
+            m_s.sample(
+                X_train=df_s,
+                y_train=y,
+                num_gfr=3,
+                num_mcmc=5,
+                general_params={"random_seed": 13},
+                mean_forest_params={"num_trees": 10},
+            )
+            np.testing.assert_allclose(
+                m_s.y_hat_train, m_cat3.y_hat_train, rtol=0, atol=1e-12
+            )
+            m_s_rt = BARTModel()
+            m_s_rt.from_json(m_s.to_json())
+            np.testing.assert_allclose(
+                m_s_rt.predict(df_s, terms="y_hat", type="mean"),
+                m_s.predict(df_s, terms="y_hat", type="mean"),
+                rtol=0,
+                atol=1e-12,
+            )
+            # Reject NumPy prediction array after string/categorical DataFrame fit
+            with pytest.raises(ValueError, match="fit on a dataframe"):
+                m_s_rt.predict(np.column_stack([x, c % 3]))
+
+        df_one_lvl = pd.DataFrame({"x": x, "const_cat": pd.Categorical(["only"] * n)})
+        m_one_lvl = BARTModel()
+        m_one_lvl.sample(
+            X_train=df_one_lvl,
+            y_train=y,
+            num_gfr=3,
+            num_mcmc=5,
+            general_params={"random_seed": 17},
+            mean_forest_params={"num_trees": 10},
+        )
+        assert np.all(np.isfinite(m_one_lvl.y_hat_train))
+
+        # 4. GFR splits on two-valued non-integer and negative covariates
+        idx = np.arange(n)
+        X_bin = np.column_stack([
+            np.where(idx % 2 == 0, 0.2, 0.7),
+            np.where(idx < n // 2, -1.6, 0.6),
+        ])
+        f_bin = 3.0 * (X_bin[:, 0] > 0.5) - 2.0 * (X_bin[:, 1] > 0.0)
+        y_bin = f_bin + 0.02 * np.sin(idx.astype(float))
+        m_bin = BARTModel()
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            m_bin.sample(
+                X_train=X_bin,
+                y_train=y_bin,
+                num_gfr=10,
+                num_mcmc=0,
+                general_params={"random_seed": 19},
+                mean_forest_params={"num_trees": 20},
+            )
+        rmse_bin = float(np.sqrt(np.mean((m_bin.y_hat_train[:, -1] - f_bin) ** 2)))
+        assert rmse_bin < 0.2
+
+        # 5. Upfront validation errors (before sampling)
+        X_num = np.column_stack([x, (c % 3).astype(float)])
+        with pytest.raises(ValueError, match="fit on a dataframe"):
+            BARTModel().sample(X_train=df_cat3, y_train=y, X_test=X_num[:10])
+        with pytest.raises(ValueError, match="y_train must be a 1-dimensional"):
+            BARTModel().sample(X_train=X_num, y_train=np.column_stack([y, y]))
+        with pytest.raises(ValueError, match="y_train is constant"):
+            BARTModel().sample(X_train=X_num, y_train=np.ones(n))
+        with pytest.raises(ValueError, match="positive scalar"):
+            BARTModel().sample(
+                X_train=X_num,
+                y_train=np.ones(n),
+                general_params={"standardize": False},
+            )
+
+        m_missing_rfx = BARTModel()
+        with pytest.raises(ValueError, match="rfx_group_ids_test must be provided"):
+            m_missing_rfx.sample(
+                X_train=X_num,
+                y_train=y,
+                X_test=X_num[:10],
+                rfx_group_ids_train=c % 3,
+                random_effects_params={"model_spec": "intercept_only"},
+            )
+        assert not m_missing_rfx.is_sampled()
+
+        m_missing_basis = BARTModel()
+        with pytest.raises(ValueError, match="leaf_basis_test must be provided"):
+            m_missing_basis.sample(
+                X_train=X_num,
+                y_train=y,
+                leaf_basis_train=np.ones((n, 1)),
+                X_test=X_num[:10],
+            )
+        assert not m_missing_basis.is_sampled()
+
 
 

@@ -252,6 +252,8 @@ class CovariatePreprocessor:
         float_types = covariates.apply(lambda x: pd.api.types.is_float_dtype(x))
         integer_types = covariates.apply(lambda x: pd.api.types.is_integer_dtype(x))
         string_types = covariates.apply(lambda x: pd.api.types.is_string_dtype(x))
+        sparse_types = sparse_types & ~(bool_types | float_types | integer_types)
+        object_types = object_types & ~string_types
         if np.any(datetime_types):
             # raise ValueError("DateTime columns are currently unsupported")
             datetime_cols = covariates.columns[datetime_types].to_list()
@@ -305,12 +307,15 @@ class CovariatePreprocessor:
                     self._num_onehot_features += 1
             elif string_types.iloc[i]:
                 original_feature_types[i] = "string"
-                onehot_index = self._extract_categories_unordered_categorical(covariate)
+                onehot_index = self._extract_categories_unordered_categorical(
+                    covariate.astype("category")
+                )
                 self._onehot_feature_index[i] = onehot_index
                 feature_ones = np.repeat(
-                    1, len(self._onehot_encoders[onehot_index].categories_[0])
+                    1, len(self._onehot_categories_list[onehot_index])
                 ).tolist()
                 processed_feature_types.extend(feature_ones)
+                self._num_onehot_features += 1
             elif bool_types.iloc[i]:
                 original_feature_types[i] = "boolean"
                 processed_feature_types.append(1)
@@ -411,9 +416,9 @@ class CovariatePreprocessor:
                         covariate, covariate_categories
                     )
                     output_dim = covariate_transformed.shape[1]
-                    output_array[
-                        :, np.arange(output_iter, output_iter + output_dim)
-                    ] = np.squeeze(covariate_transformed)
+                    output_array[:, output_iter : output_iter + output_dim] = (
+                        covariate_transformed
+                    )
                     output_iter += output_dim
                     original_feature_indices.extend([i for _ in range(output_dim)])
 
@@ -442,6 +447,12 @@ class CovariatePreprocessor:
         if self._num_original_features != covariates.shape[1]:
             raise ValueError(
                 "Attempting to call transform from a CovariateTransformer that was fit on a dataset with different dimensionality"
+            )
+        if not np.all(
+            np.isin(self._original_feature_types, ["integer", "float", "boolean"])
+        ):
+            raise ValueError(
+                "Attempting to call transform on a numpy array from a CovariatePreprocessor that was fit on a dataframe with categorical, string, or unsupported columns. Please pass a pandas DataFrame with the same columns."
             )
         self._original_feature_indices = np.array([
             i for i in range(covariates.shape[1])
@@ -476,11 +487,11 @@ class CovariatePreprocessor:
         * `boolean`: passed through as binary integer, treated as ordered categorical by tree samplers
         * integer (i.e. `Int8`, `Int16`, etc...): passed through as double (**note**: if you have categorical data stored as integers, you should explicitly convert it to categorical in pandas, see this [user guide](https://pandas.pydata.org/pandas-docs/stable/user_guide/categorical.html))
         * float (i.e. `Float32`, `Float64`): passed through as double
-        * `object`: currently unsupported, convert object columns to numeric or categorical before passing
+        * `Sparse` (numeric or boolean, e.g. `Sparse[float]`, `Sparse[int]`, `Sparse[bool]`): converted to dense values according to the underlying subtype; non-numeric sparse columns are ignored with a warning
+        * `object` (non-string): currently unsupported, convert object columns to numeric, string, or categorical before passing
         * Datetime (i.e. `datetime64`): currently unsupported, though datetime columns can be converted to numeric features, see [here](https://pandas.pydata.org/docs/reference/api/pandas.Timestamp.html#pandas.Timestamp)
         * Period (i.e. `period[<freq>]`): currently unsupported, though period columns can be converted to numeric features, see [here](https://pandas.pydata.org/docs/reference/api/pandas.Period.html#pandas.Period)
         * Interval (i.e. `interval`, `Interval[datetime64[ns]]`): currently unsupported, though interval columns can be converted to numeric or categorical features, see [here](https://pandas.pydata.org/docs/reference/api/pandas.Interval.html#pandas.Interval)
-        * Sparse (i.e. `Sparse`, `Sparse[float]`): currently unsupported, convert sparse columns to dense before passing
 
         Columns with unsupported types will be ignored, with a warning.
 

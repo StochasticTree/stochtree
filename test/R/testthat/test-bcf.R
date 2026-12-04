@@ -1365,3 +1365,91 @@ test_that("BCF previous_model_json ignores default num_gfr and updates tau leaf 
   expect_lt(sd(m_gfr_tau$mu_hat_train[, 5]), 1e-4)
   expect_gt(mean(abs(m_gfr_tau$tau_hat_train[, 5])), 0.2)
 })
+
+test_that("BCF handles logical/1-level categorical columns and upfront test-set/constant-y checks", {
+  skip_on_cran()
+
+  set.seed(461)
+  n <- 100
+  idx <- seq_len(n)
+  df <- data.frame(
+    x = runif(n),
+    flag = (idx %% 2 == 0),
+    const_fac = factor(rep("only", n)),
+    stringsAsFactors = FALSE
+  )
+  Z <- as.numeric(idx %% 2 == 1)
+  pi_vec <- rep(0.5, n)
+  y <- df$x + as.numeric(df$flag) + 1.5 * Z + rnorm(n, sd = 0.05)
+
+  m_bcf <- bcf(
+    X_train = df,
+    Z_train = Z,
+    y_train = y,
+    propensity_train = pi_vec,
+    num_gfr = 3,
+    num_burnin = 0,
+    num_mcmc = 5,
+    general_params = list(random_seed = 5),
+    prognostic_forest_params = list(num_trees = 10),
+    treatment_effect_forest_params = list(num_trees = 5)
+  )
+  expect_true(all(is.finite(m_bcf$y_hat_train)))
+
+  X_mat <- cbind(df$x, as.numeric(df$flag))
+  expect_error(
+    bcf(X_train = X_mat, Z_train = Z, y_train = rep(2.0, n)),
+    "y_train is constant"
+  )
+  expect_error(
+    bcf(
+      X_train = X_mat,
+      Z_train = Z,
+      y_train = rep(2.0, n),
+      general_params = list(standardize = FALSE)
+    ),
+    "positive scalar"
+  )
+  expect_error(
+    bcf(X_train = X_mat, Z_train = Z, y_train = y, X_test = X_mat[1:10, ]),
+    "Z_test must be provided"
+  )
+  expect_error(
+    bcf(
+      X_train = X_mat,
+      Z_train = Z,
+      y_train = y,
+      X_test = X_mat[1:10, ],
+      Z_test = Z[1:10],
+      rfx_group_ids_train = rep(1:4, length.out = n)
+    ),
+    "rfx_group_ids_test must be provided"
+  )
+  expect_error(
+    bcf(
+      X_train = X_mat,
+      Z_train = Z,
+      y_train = y,
+      propensity_train = pi_vec,
+      X_test = X_mat[1:10, ],
+      Z_test = Z[1:10]
+    ),
+    "Propensity score must be provided"
+  )
+  # When propensity_covariate == 'none', propensity_test is not required
+  m_pi_none <- bcf(
+    X_train = X_mat,
+    Z_train = Z,
+    y_train = y,
+    propensity_train = pi_vec,
+    X_test = X_mat[1:10, ],
+    Z_test = Z[1:10],
+    num_gfr = 2,
+    num_burnin = 0,
+    num_mcmc = 2,
+    general_params = list(propensity_covariate = "none"),
+    prognostic_forest_params = list(num_trees = 5),
+    treatment_effect_forest_params = list(num_trees = 5)
+  )
+  expect_equal(dim(m_pi_none$y_hat_test), c(10, 2))
+})
