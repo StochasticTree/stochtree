@@ -1187,3 +1187,88 @@ test_that("BCF with standardize = FALSE handles nonzero outcome mean", {
   expect_equal(mean(m_unstd$tau_hat_train), mean(m_std$tau_hat_train), tolerance = 0.25)
   expect_equal(mean(m_unstd$sigma2_global_samples), mean(m_std$sigma2_global_samples), tolerance = 0.35)
 })
+
+test_that("Variance forest weights propagate into BCF random effects, tau_0, and adaptive coding", {
+  skip_on_cran()
+
+  # 1. BCF random effects posterior SD with a variance forest (#457)
+  num_groups <- 10
+  group_size <- 10
+  n <- num_groups * group_size
+  group <- rep(seq_len(num_groups), each = group_size)
+  idx <- seq_len(n)
+  X <- cbind(sin(idx), cos(idx))
+  Z <- as.numeric(idx %% 2 == 0)
+  pi_vec <- rep(0.5, n)
+  group_effects <- seq(-3, 3, length.out = num_groups)
+  y <- group_effects[group] + 0.5 * Z + 0.05 * sin(7 * idx)
+
+  m_rfx <- bcf(
+    X_train = X,
+    Z_train = Z,
+    y_train = y,
+    propensity_train = pi_vec,
+    rfx_group_ids_train = group,
+    num_gfr = 5,
+    num_burnin = 60,
+    num_mcmc = 60,
+    general_params = list(random_seed = 1, propensity_covariate = "none", num_chains = 2),
+    prognostic_forest_params = list(num_trees = 10),
+    treatment_effect_forest_params = list(num_trees = 5),
+    variance_forest_params = list(num_trees = 10),
+    random_effects_params = list(model_spec = "intercept_only")
+  )
+  rfx <- predict(m_rfx, X = X, Z = Z, propensity = pi_vec, rfx_group_ids = group, terms = "rfx")
+  b <- rfx[seq(1, n, by = group_size), , drop = FALSE]
+  diff_sd <- mean(apply(sweep(b[-1, , drop = FALSE], 2, b[1, ], "-"), 1, sd))
+  expect_lt(diff_sd, 0.15)
+
+  # 2. Heteroskedastic BCF tau_0 and adaptive_coding precision weighting (#457)
+  n_het <- 120
+  half <- n_het / 2
+  idx_het <- seq_len(n_het)
+  X_het <- matrix(c(rep(0, half), rep(1, half)), ncol = 1)
+  Z_het <- as.numeric(idx_het %% 2 == 0)
+  pi_het <- rep(0.5, n_het)
+  y_het <- c(
+    2.0 * Z_het[1:half] + 0.02 * sin(5 * idx_het[1:half]),
+    -4.0 * Z_het[(half + 1):n_het] + 5.0 * sin(5 * idx_het[(half + 1):n_het])
+  )
+
+  for (spec in list(
+    list(adaptive_coding = FALSE, sample_intercept = TRUE, tau_leaf_var = 1e-8),
+    list(adaptive_coding = TRUE, sample_intercept = FALSE, tau_leaf_var = 1.0)
+  )) {
+    m_het <- bcf(
+      X_train = X_het,
+      Z_train = Z_het,
+      y_train = y_het,
+      propensity_train = pi_het,
+      num_gfr = 5,
+      num_burnin = 60,
+      num_mcmc = 60,
+      general_params = list(
+        random_seed = 2,
+        propensity_covariate = "none",
+        adaptive_coding = spec$adaptive_coding
+      ),
+      prognostic_forest_params = list(
+        num_trees = 1,
+        min_samples_leaf = n_het,
+        sample_sigma2_leaf = FALSE,
+        sigma2_leaf_init = 1e-8
+      ),
+      treatment_effect_forest_params = list(
+        num_trees = 1,
+        min_samples_leaf = n_het,
+        sample_sigma2_leaf = FALSE,
+        sample_intercept = spec$sample_intercept,
+        sigma2_leaf_init = spec$tau_leaf_var
+      ),
+      variance_forest_params = list(num_trees = 10, min_samples_leaf = 5)
+    )
+    cate_mean <- mean(m_het$tau_hat_train)
+    expect_gt(cate_mean, 1.5)
+    expect_lt(cate_mean, 2.5)
+  }
+})

@@ -1242,8 +1242,14 @@ class ForestSamplerCpp {
         forest_ptr->SetLeafValue(leaf_init_val);
         tracker_->UpdatePredictions(forest_ptr, *forest_data_ptr);
         int n = forest_data_ptr->NumObservations();
-        std::vector<double> initial_preds(n, init_val);
-        forest_data_ptr->AddVarianceWeights(initial_preds.data(), n);
+        if (forest_data_ptr->HasVarWeights()) {
+            for (int i = 0; i < n; i++) {
+                forest_data_ptr->SetVarWeightValue(i, forest_data_ptr->VarWeightValue(i) * init_val, false);
+            }
+        } else {
+            std::vector<double> initial_preds(n, init_val);
+            forest_data_ptr->AddVarianceWeights(initial_preds.data(), n);
+        }
     } else if (model_type == StochTree::ModelType::kCloglogOrdinal) {
         leaf_init_val = init_val / static_cast<double>(num_trees);
         forest_ptr->SetLeafValue(leaf_init_val);

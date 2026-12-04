@@ -1892,6 +1892,15 @@ class BCFModel:
                 leaf_model_variance,
                 init_val_variance,
             )
+            if self.has_rfx:
+                if rfx_dataset_train.has_variance_weights():
+                    rfx_dataset_train.update_variance_weights(
+                        forest_dataset_train.get_variance_weights()
+                    )
+                else:
+                    rfx_dataset_train.add_variance_weights(
+                        forest_dataset_train.get_variance_weights()
+                    )
 
         # Run GFR (warm start) if specified
         if num_gfr > 0:
@@ -2027,7 +2036,18 @@ class BCFModel:
                         partial_resid_tau0 = partial_resid_tau0 - np.squeeze(
                             rfx_model.predict(rfx_dataset_train, rfx_tracker)
                         )
-                    if observation_weights is not None:
+                    if self.include_variance_forest:
+                        var_weights_tau0 = forest_dataset_train.get_variance_weights()
+                        w_tau0 = np.divide(
+                            1.0,
+                            var_weights_tau0,
+                            out=np.zeros_like(var_weights_tau0),
+                            where=np.isfinite(var_weights_tau0)
+                            & (var_weights_tau0 > 0),
+                        )
+                        Ztr = Z_basis.T @ (w_tau0 * partial_resid_tau0)
+                        ZtZ_current = (Z_basis * w_tau0[:, None]).T @ Z_basis
+                    elif observation_weights is not None:
                         Ztr = Z_basis.T @ (observation_weights_ * partial_resid_tau0)
                         ZtZ_current = (Z_basis * observation_weights_[:, None]).T @ Z_basis
                     else:
@@ -2085,9 +2105,21 @@ class BCFModel:
                     tau_x_for_coding = (
                         (tau_x + tau_0[0]) if self.sample_tau_0 else tau_x
                     )
-                    w_coding = (
-                        observation_weights_ if observation_weights is not None else 1.0
-                    )
+                    if self.include_variance_forest:
+                        var_weights_coding = (
+                            forest_dataset_train.get_variance_weights()
+                        )
+                        w_coding = np.divide(
+                            1.0,
+                            var_weights_coding,
+                            out=np.zeros_like(var_weights_coding),
+                            where=np.isfinite(var_weights_coding)
+                            & (var_weights_coding > 0),
+                        )
+                    elif observation_weights is not None:
+                        w_coding = observation_weights_
+                    else:
+                        w_coding = 1.0
                     s_tt0 = np.sum(
                         w_coding
                         * tau_x_for_coding
@@ -2168,6 +2200,10 @@ class BCFModel:
                         sigma2_x_train_raw[:, sample_counter] = (
                             forest_sampler_variance.get_cached_forest_predictions()
                         )
+                    if self.has_rfx:
+                        rfx_dataset_train.update_variance_weights(
+                            forest_dataset_train.get_variance_weights()
+                        )
 
                 # Sample variance parameters (if requested)
                 if self.sample_sigma2_global:
@@ -2239,6 +2275,10 @@ class BCFModel:
                             residual_train,
                             False,
                         )
+                        if self.has_rfx:
+                            rfx_dataset_train.update_variance_weights(
+                                forest_dataset_train.get_variance_weights()
+                            )
                     # Reset global error scale
                     if sample_sigma2_global:
                         current_sigma2 = self.global_var_samples[forest_ind]
@@ -2350,6 +2390,10 @@ class BCFModel:
                             residual_train,
                             True,
                         )
+                        if self.has_rfx:
+                            rfx_dataset_train.update_variance_weights(
+                                forest_dataset_train.get_variance_weights()
+                            )
                     # Reset global error scale
                     if self.sample_sigma2_global:
                         current_sigma2 = previous_global_var_samples[warmstart_index]
@@ -2476,6 +2520,10 @@ class BCFModel:
                             residual_train,
                             False,
                         )
+                        if self.has_rfx:
+                            rfx_dataset_train.update_variance_weights(
+                                forest_dataset_train.get_variance_weights()
+                            )
                     # Reset global error scale
                     if self.sample_sigma2_global:
                         current_sigma2 = sigma2_init
@@ -2697,7 +2745,20 @@ class BCFModel:
                             partial_resid_tau0 = partial_resid_tau0 - np.squeeze(
                                 rfx_model.predict(rfx_dataset_train, rfx_tracker)
                             )
-                        if observation_weights is not None:
+                        if self.include_variance_forest:
+                            var_weights_tau0 = (
+                                forest_dataset_train.get_variance_weights()
+                            )
+                            w_tau0 = np.divide(
+                                1.0,
+                                var_weights_tau0,
+                                out=np.zeros_like(var_weights_tau0),
+                                where=np.isfinite(var_weights_tau0)
+                                & (var_weights_tau0 > 0),
+                            )
+                            Ztr = Z_basis.T @ (w_tau0 * partial_resid_tau0)
+                            ZtZ_current = (Z_basis * w_tau0[:, None]).T @ Z_basis
+                        elif observation_weights is not None:
                             Ztr = Z_basis.T @ (observation_weights_ * partial_resid_tau0)
                             ZtZ_current = (
                                 Z_basis * observation_weights_[:, None]
@@ -2760,11 +2821,21 @@ class BCFModel:
                         tau_x_for_coding = (
                             (tau_x + tau_0[0]) if self.sample_tau_0 else tau_x
                         )
-                        w_coding = (
-                            observation_weights_
-                            if observation_weights is not None
-                            else 1.0
-                        )
+                        if self.include_variance_forest:
+                            var_weights_coding = (
+                                forest_dataset_train.get_variance_weights()
+                            )
+                            w_coding = np.divide(
+                                1.0,
+                                var_weights_coding,
+                                out=np.zeros_like(var_weights_coding),
+                                where=np.isfinite(var_weights_coding)
+                                & (var_weights_coding > 0),
+                            )
+                        elif observation_weights is not None:
+                            w_coding = observation_weights_
+                        else:
+                            w_coding = 1.0
                         s_tt0 = np.sum(
                             w_coding
                             * tau_x_for_coding
@@ -2840,7 +2911,7 @@ class BCFModel:
                             global_model_config,
                             forest_model_config_variance,
                             keep_sample,
-                            True,
+                            False,
                             num_threads,
                         )
 
@@ -2848,6 +2919,10 @@ class BCFModel:
                         if keep_sample:
                             sigma2_x_train_raw[:, sample_counter] = (
                                 forest_sampler_variance.get_cached_forest_predictions()
+                            )
+                        if self.has_rfx:
+                            rfx_dataset_train.update_variance_weights(
+                                forest_dataset_train.get_variance_weights()
                             )
 
                     # Sample variance parameters (if requested)

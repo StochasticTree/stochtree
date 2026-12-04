@@ -1493,10 +1493,17 @@ bart <- function(
     sigma_xi_scale <- rfx_variance_prior_scale
 
     # Random effects data structure and storage container
+    rfx_variance_weights_init <- if (!is.null(variance_weights)) {
+      variance_weights
+    } else if (include_variance_forest) {
+      rep(variance_forest_init, nrow(X_train))
+    } else {
+      NULL
+    }
     rfx_dataset_train <- createRandomEffectsDataset(
       rfx_group_ids_train,
       rfx_basis_train,
-      variance_weights
+      rfx_variance_weights_init
     )
     rfx_tracker_train <- createRandomEffectsTracker(rfx_group_ids_train)
     rfx_model <- createRandomEffectsModel(
@@ -1590,6 +1597,11 @@ bart <- function(
       leaf_model_variance_forest,
       variance_forest_init
     )
+    if (has_rfx) {
+      rfx_dataset_train$update_variance_weights(
+        forest_dataset_train$get_variance_weights()
+      )
+    }
   }
 
   # Initialize auxiliary data for cloglog
@@ -1760,6 +1772,11 @@ bart <- function(
             sample_counter
           ] <- forest_model_variance$get_cached_forest_predictions()
         }
+        if (has_rfx) {
+          rfx_dataset_train$update_variance_weights(
+            forest_dataset_train$get_variance_weights()
+          )
+        }
       }
       if (sample_sigma2_global) {
         current_sigma2 <- sampleGlobalErrorVarianceOneIteration(
@@ -1846,6 +1863,11 @@ bart <- function(
             outcome_train,
             FALSE
           )
+          if (has_rfx) {
+            rfx_dataset_train$update_variance_weights(
+              forest_dataset_train$get_variance_weights()
+            )
+          }
         }
         if (has_rfx) {
           resetRandomEffectsModel(
@@ -1916,6 +1938,11 @@ bart <- function(
             outcome_train,
             FALSE
           )
+          if (has_rfx) {
+            rfx_dataset_train$update_variance_weights(
+              forest_dataset_train$get_variance_weights()
+            )
+          }
         }
         if (has_rfx) {
           if (is.null(previous_rfx_samples)) {
@@ -2004,6 +2031,11 @@ bart <- function(
             outcome_train,
             FALSE
           )
+          if (has_rfx) {
+            rfx_dataset_train$update_variance_weights(
+              forest_dataset_train$get_variance_weights()
+            )
+          }
         }
         if (has_rfx) {
           rootResetRandomEffectsModel(
@@ -2246,6 +2278,11 @@ bart <- function(
             variance_forest_pred_train[,
               sample_counter
             ] <- forest_model_variance$get_cached_forest_predictions()
+          }
+          if (has_rfx) {
+            rfx_dataset_train$update_variance_weights(
+              forest_dataset_train$get_variance_weights()
+            )
           }
         }
         if (sample_sigma2_global) {

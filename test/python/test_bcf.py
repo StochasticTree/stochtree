@@ -1476,3 +1476,89 @@ class TestBCFBooleanTreatment:
             assert c_mu[0] == 0 and c_mu[1] == 0 and (c_mu[2] + c_mu[3] > 0)
             assert c_tau[0] == 0 and c_tau[1] == 0 and (c_tau[2] + c_tau[3] > 0)
             assert c_var[2] == 0 and c_var[3] == 0 and (c_var[0] + c_var[1] > 0)
+
+
+    def test_bcf_variance_forest_rfx_and_tau0_coding_weights(self):
+        # 1. BCF random effects posterior SD with a variance forest (#457)
+        num_groups = 10
+        group_size = 10
+        n = num_groups * group_size
+        group = np.repeat(np.arange(num_groups, dtype=int), group_size)
+        idx = np.arange(1, n + 1, dtype=float)
+        X = np.column_stack([np.sin(idx), np.cos(idx)])
+        Z = (idx % 2 == 0).astype(float)
+        pi = np.full(n, 0.5)
+        group_effects = np.linspace(-3.0, 3.0, num_groups)
+        y = group_effects[group] + 0.5 * Z + 0.05 * np.sin(7.0 * idx)
+
+        m_rfx = BCFModel()
+        m_rfx.sample(
+            X_train=X,
+            Z_train=Z,
+            y_train=y,
+            propensity_train=pi,
+            rfx_group_ids_train=group,
+            num_gfr=5,
+            num_burnin=60,
+            num_mcmc=60,
+            general_params={"random_seed": 1, "propensity_covariate": "none", "num_chains": 2},
+            prognostic_forest_params={"num_trees": 10},
+            treatment_effect_forest_params={"num_trees": 5},
+            variance_forest_params={"num_trees": 10},
+            random_effects_params={"model_spec": "intercept_only"},
+        )
+        rfx = m_rfx.predict(X=X, Z=Z, propensity=pi, rfx_group_ids=group, terms="rfx")
+        b = rfx[::group_size]
+        diff_sd = (b[1:] - b[0]).std(axis=1).mean()
+        assert diff_sd < 0.15
+
+        # 2. Heteroskedastic BCF tau_0 and adaptive_coding (b_0, b_1) precision weighting (#457)
+        # First half (X=0): tiny noise (0.02), true effect +2.0
+        # Second half (X=1): huge noise (5.0), apparent effect -4.0
+        # Unweighted OLS pulls CATE to -1.0; inverse-variance weighting concentrates near +2.0.
+        n_het = 120
+        half = n_het // 2
+        idx_het = np.arange(1, n_het + 1, dtype=float)
+        X_het = np.zeros((n_het, 1))
+        X_het[half:, 0] = 1.0
+        Z_het = (idx_het % 2 == 0).astype(float)
+        pi_het = np.full(n_het, 0.5)
+        y_het = np.empty(n_het)
+        y_het[:half] = 2.0 * Z_het[:half] + 0.02 * np.sin(5.0 * idx_het[:half])
+        y_het[half:] = -4.0 * Z_het[half:] + 5.0 * np.sin(5.0 * idx_het[half:])
+
+        for adaptive_coding, sample_intercept, tau_leaf_var in (
+            (False, True, 1e-8),
+            (True, False, 1.0),
+        ):
+            m_het = BCFModel()
+            m_het.sample(
+                X_train=X_het,
+                Z_train=Z_het,
+                y_train=y_het,
+                propensity_train=pi_het,
+                num_gfr=5,
+                num_burnin=60,
+                num_mcmc=60,
+                general_params={
+                    "random_seed": 2,
+                    "propensity_covariate": "none",
+                    "adaptive_coding": adaptive_coding,
+                },
+                prognostic_forest_params={
+                    "num_trees": 1,
+                    "min_samples_leaf": n_het,
+                    "sample_sigma2_leaf": False,
+                    "sigma2_leaf_init": 1e-8,
+                },
+                treatment_effect_forest_params={
+                    "num_trees": 1,
+                    "min_samples_leaf": n_het,
+                    "sample_sigma2_leaf": False,
+                    "sample_intercept": sample_intercept,
+                    "sigma2_leaf_init": tau_leaf_var,
+                },
+                variance_forest_params={"num_trees": 10, "min_samples_leaf": 5},
+            )
+            cate_mean = float(m_het.tau_hat_train.mean())
+            assert 1.5 < cate_mean < 2.5
