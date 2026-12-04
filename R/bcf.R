@@ -1700,10 +1700,17 @@ bcf <- function(
 
   # Random effects data structure and storage container
   if (has_rfx) {
+    rfx_variance_weights_init <- if (!is.null(variance_weights)) {
+      variance_weights
+    } else if (include_variance_forest) {
+      rep(variance_forest_init, nrow(X_train))
+    } else {
+      NULL
+    }
     rfx_dataset_train <- createRandomEffectsDataset(
       rfx_group_ids_train,
       rfx_basis_train,
-      variance_weights
+      rfx_variance_weights_init
     )
     rfx_tracker_train <- createRandomEffectsTracker(rfx_group_ids_train)
     rfx_model <- createRandomEffectsModel(
@@ -1866,6 +1873,8 @@ bcf <- function(
       min_samples_leaf = min_samples_leaf_variance,
       max_depth = max_depth_variance,
       leaf_model_type = leaf_model_variance_forest,
+      variance_forest_shape = a_forest,
+      variance_forest_scale = b_forest,
       cutpoint_grid_size = cutpoint_grid_size,
       num_features_subsample = num_features_subsample_variance
     )
@@ -1928,6 +1937,11 @@ bcf <- function(
       leaf_model_variance_forest,
       variance_forest_init
     )
+    if (has_rfx) {
+      rfx_dataset_train$update_variance_weights(
+        forest_dataset_train$get_variance_weights()
+      )
+    }
   }
 
   # Run GFR (warm start) if specified
@@ -2072,7 +2086,16 @@ bcf <- function(
               rfx_model$predict(rfx_dataset_train, rfx_tracker_train)
             )
         }
-        if (!is.null(observation_weights)) {
+        if (include_variance_forest) {
+          var_weights_tau0 <- forest_dataset_train$get_variance_weights()
+          w_tau0 <- ifelse(
+            is.finite(var_weights_tau0) & (var_weights_tau0 > 0),
+            1.0 / var_weights_tau0,
+            0.0
+          )
+          Ztr_tau0 <- crossprod(Z_basis_mat, w_tau0 * partial_resid_tau0)
+          ZtZ_current <- crossprod(Z_basis_mat, w_tau0 * Z_basis_mat)
+        } else if (!is.null(observation_weights)) {
           Ztr_tau0 <- crossprod(Z_basis_mat, observation_weights * partial_resid_tau0)
           ZtZ_current <- crossprod(Z_basis_mat, observation_weights * Z_basis_mat)
         } else {
@@ -2151,7 +2174,14 @@ bcf <- function(
         } else {
           tau_x_raw_train
         }
-        w_coding <- if (!is.null(observation_weights)) {
+        w_coding <- if (include_variance_forest) {
+          var_weights_coding <- forest_dataset_train$get_variance_weights()
+          ifelse(
+            is.finite(var_weights_coding) & (var_weights_coding > 0),
+            1.0 / var_weights_coding,
+            0.0
+          )
+        } else if (!is.null(observation_weights)) {
           observation_weights
         } else {
           1.0
@@ -2235,6 +2265,11 @@ bcf <- function(
           sigma2_x_train_raw[,
             sample_counter
           ] <- forest_model_variance$get_cached_forest_predictions()
+        }
+        if (has_rfx) {
+          rfx_dataset_train$update_variance_weights(
+            forest_dataset_train$get_variance_weights()
+          )
         }
       }
       if (sample_sigma2_global) {
@@ -2347,6 +2382,11 @@ bcf <- function(
             outcome_train,
             FALSE
           )
+          if (has_rfx) {
+            rfx_dataset_train$update_variance_weights(
+              forest_dataset_train$get_variance_weights()
+            )
+          }
         }
         if (has_rfx) {
           resetRandomEffectsModel(
@@ -2447,6 +2487,11 @@ bcf <- function(
             outcome_train,
             FALSE
           )
+          if (has_rfx) {
+            rfx_dataset_train$update_variance_weights(
+              forest_dataset_train$get_variance_weights()
+            )
+          }
         }
         if (
           sample_sigma2_leaf_mu &&
@@ -2607,6 +2652,11 @@ bcf <- function(
             outcome_train,
             FALSE
           )
+          if (has_rfx) {
+            rfx_dataset_train$update_variance_weights(
+              forest_dataset_train$get_variance_weights()
+            )
+          }
         }
         if (has_rfx) {
           rootResetRandomEffectsModel(
@@ -2858,7 +2908,22 @@ bcf <- function(
                 rfx_model$predict(rfx_dataset_train, rfx_tracker_train)
               )
           }
-          if (!is.null(observation_weights)) {
+          if (include_variance_forest) {
+            var_weights_tau0 <- forest_dataset_train$get_variance_weights()
+            w_tau0 <- ifelse(
+              is.finite(var_weights_tau0) & (var_weights_tau0 > 0),
+              1.0 / var_weights_tau0,
+              0.0
+            )
+            Ztr_tau0 <- crossprod(
+              Z_basis_mat,
+              w_tau0 * partial_resid_tau0
+            )
+            ZtZ_current <- crossprod(
+              Z_basis_mat,
+              w_tau0 * Z_basis_mat
+            )
+          } else if (!is.null(observation_weights)) {
             Ztr_tau0 <- crossprod(
               Z_basis_mat,
               observation_weights * partial_resid_tau0
@@ -2943,7 +3008,14 @@ bcf <- function(
           } else {
             tau_x_raw_train
           }
-          w_coding <- if (!is.null(observation_weights)) {
+          w_coding <- if (include_variance_forest) {
+            var_weights_coding <- forest_dataset_train$get_variance_weights()
+            ifelse(
+              is.finite(var_weights_coding) & (var_weights_coding > 0),
+              1.0 / var_weights_coding,
+              0.0
+            )
+          } else if (!is.null(observation_weights)) {
             observation_weights
           } else {
             1.0
@@ -3033,6 +3105,11 @@ bcf <- function(
             sigma2_x_train_raw[,
               sample_counter
             ] <- forest_model_variance$get_cached_forest_predictions()
+          }
+          if (has_rfx) {
+            rfx_dataset_train$update_variance_weights(
+              forest_dataset_train$get_variance_weights()
+            )
           }
         }
         if (sample_sigma2_global) {

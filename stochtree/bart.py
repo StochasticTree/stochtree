@@ -1419,6 +1419,15 @@ class BARTModel:
                 leaf_model_variance_forest,
                 init_val_variance,
             )
+            if self.has_rfx:
+                if rfx_dataset_train.has_variance_weights():
+                    rfx_dataset_train.update_variance_weights(
+                        forest_dataset_train.get_variance_weights()
+                    )
+                else:
+                    rfx_dataset_train.add_variance_weights(
+                        forest_dataset_train.get_variance_weights()
+                    )
 
         # Initialize auxiliary data and ordinal sampler for cloglog
         if link_is_cloglog:
@@ -1568,6 +1577,10 @@ class BARTModel:
                         sigma2_x_train_raw[:, sample_counter] = (
                             forest_sampler_variance.get_cached_forest_predictions()
                         )
+                    if self.has_rfx:
+                        rfx_dataset_train.update_variance_weights(
+                            forest_dataset_train.get_variance_weights()
+                        )
 
                 # Sample variance parameters (if requested)
                 if self.sample_sigma2_global:
@@ -1631,6 +1644,10 @@ class BARTModel:
                             residual_train,
                             False,
                         )
+                        if self.has_rfx:
+                            rfx_dataset_train.update_variance_weights(
+                                forest_dataset_train.get_variance_weights()
+                            )
                     # Reset global error scale
                     if sample_sigma2_global:
                         current_sigma2 = self.global_var_samples[forest_ind]
@@ -1687,6 +1704,10 @@ class BARTModel:
                             residual_train,
                             True,
                         )
+                        if self.has_rfx:
+                            rfx_dataset_train.update_variance_weights(
+                                forest_dataset_train.get_variance_weights()
+                            )
                     # Reset global error scale
                     if self.sample_sigma2_global:
                         current_sigma2 = previous_global_var_samples[warmstart_index]
@@ -1750,6 +1771,10 @@ class BARTModel:
                             residual_train,
                             False,
                         )
+                        if self.has_rfx:
+                            rfx_dataset_train.update_variance_weights(
+                                forest_dataset_train.get_variance_weights()
+                            )
                     # Reset global error scale
                     if self.sample_sigma2_global:
                         current_sigma2 = sigma2_init
@@ -1929,6 +1954,10 @@ class BARTModel:
                         if keep_sample:
                             sigma2_x_train_raw[:, sample_counter] = (
                                 forest_sampler_variance.get_cached_forest_predictions()
+                            )
+                        if self.has_rfx:
+                            rfx_dataset_train.update_variance_weights(
+                                forest_dataset_train.get_variance_weights()
                             )
 
                     # Sample variance parameters (if requested)

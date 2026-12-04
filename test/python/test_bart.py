@@ -2051,6 +2051,60 @@ class TestBARTKeepDropVars:
         )
         assert models[2].y_hat_train[n - 1].mean() > 20.0
 
+    def test_variance_forest_rfx_and_weight_preservation(self):
+        # 1. Regression test for #457: random effects posterior SD must reflect
+        # the variance forest's learned noise scale rather than fixed sigma2_init (~sd(y)^2).
+        num_groups = 10
+        group_size = 10
+        n = num_groups * group_size
+        group = np.repeat(np.arange(num_groups, dtype=int), group_size)
+        idx = np.arange(1, n + 1, dtype=float)
+        X = np.column_stack([np.sin(idx), np.cos(idx)])
+        group_effects = np.linspace(-3.0, 3.0, num_groups)
+        y = group_effects[group] + 0.05 * np.sin(7.0 * idx)
+
+        m = BARTModel()
+        m.sample(
+            X_train=X,
+            y_train=y,
+            rfx_group_ids_train=group,
+            num_gfr=5,
+            num_burnin=60,
+            num_mcmc=60,
+            general_params={"random_seed": 1, "num_chains": 2},
+            mean_forest_params={"num_trees": 10},
+            variance_forest_params={"num_trees": 10},
+            random_effects_params={"model_spec": "intercept_only"},
+        )
+        rfx = m.predict(X=X, rfx_group_ids=group, terms="rfx")
+        b = rfx[::group_size]
+        diff_sd = (b[1:] - b[0]).std(axis=1).mean()
+        # Before #457, diff_sd was ~sd(y)*sqrt(2/10) ~ 0.85; true noise gives ~0.02
+        assert diff_sd < 0.15
+
+        # 2. Low-level prepare_for_sampler with leaf_model=3 preserves existing variance weights
+        X_small = np.zeros((3, 1))
+        ds = Dataset()
+        ds.add_covariates(X_small)
+        ds.add_variance_weights(np.array([0.5, 2.0, np.inf]))
+        resid = Residual(np.zeros(3))
+        f_cfg = ForestModelConfig(
+            num_trees=4,
+            num_features=1,
+            num_observations=3,
+            feature_types=np.zeros(1, dtype=int),
+            variable_weights=np.ones(1),
+            leaf_dimension=1,
+            leaf_model_type=3,
+        )
+        g_cfg = GlobalModelConfig(global_error_variance=1.0)
+        sampler = ForestSampler(ds, g_cfg, f_cfg)
+        forest = Forest(4, 1, True, True)
+        sampler.prepare_for_sampler(ds, resid, forest, 3, np.array([3.0]))
+        w_after = ds.get_variance_weights()
+        np.testing.assert_allclose(w_after[:2], np.array([1.5, 6.0]), rtol=0, atol=1e-14)
+        assert np.isinf(w_after[2])
+
 
 class TestBARTCloglog:
     @staticmethod

@@ -1699,4 +1699,53 @@ test_that("MCMC grow proposals include all observations when num_threads > 1", {
   expect_gt(mean(m2$y_hat_train[n, ]), 20)
 })
 
+test_that("Variance forest weights propagate into BART random effects and preserve initial weights", {
+  skip_on_cran()
 
+  # 1. Regression test for #457: random effects posterior SD reflects learned noise scale
+  num_groups <- 10
+  group_size <- 10
+  n <- num_groups * group_size
+  group <- rep(seq_len(num_groups), each = group_size)
+  idx <- seq_len(n)
+  X <- cbind(sin(idx), cos(idx))
+  group_effects <- seq(-3, 3, length.out = num_groups)
+  y <- group_effects[group] + 0.05 * sin(7 * idx)
+
+  m <- bart(
+    X_train = X,
+    y_train = y,
+    rfx_group_ids_train = group,
+    num_gfr = 5,
+    num_burnin = 60,
+    num_mcmc = 60,
+    general_params = list(random_seed = 1, num_chains = 2),
+    mean_forest_params = list(num_trees = 10),
+    variance_forest_params = list(num_trees = 10),
+    random_effects_params = list(model_spec = "intercept_only")
+  )
+  rfx <- predict(m, X = X, rfx_group_ids = group, terms = "rfx")
+  b <- rfx[seq(1, n, by = group_size), , drop = FALSE]
+  diff_sd <- mean(apply(sweep(b[-1, , drop = FALSE], 2, b[1, ], "-"), 1, sd))
+  expect_lt(diff_sd, 0.15)
+
+  # 2. Low-level prepare_for_sampler with leaf_model = 3 preserves existing variance weights
+  ds <- createForestDataset(matrix(0, nrow = 3, ncol = 1), variance_weights = c(0.5, 2.0, Inf))
+  resid <- createOutcome(c(0, 0, 0))
+  f_cfg <- createForestModelConfig(
+    feature_types = 0L,
+    num_trees = 4,
+    num_features = 1,
+    num_observations = 3,
+    variable_weights = 1.0,
+    leaf_dimension = 1,
+    leaf_model_type = 3
+  )
+  g_cfg <- createGlobalModelConfig(global_error_variance = 1.0)
+  f_mod <- createForestModel(ds, f_cfg, g_cfg)
+  f_act <- createForest(4, 1, TRUE, TRUE)
+  f_act$prepare_for_sampler(ds, resid, f_mod, 3, 3.0)
+  w_after <- ds$get_variance_weights()
+  expect_equal(w_after[1:2], c(1.5, 6.0), tolerance = 1e-14)
+  expect_true(is.infinite(w_after[3]))
+})
