@@ -204,3 +204,21 @@ test_that("Out-of-sample preprocessing for ordered categorical variables", {
   expect_equal(x3_preprocessing, x3_vector_expected)
   expect_equal(x4_preprocessing, x4_vector_expected)
 })
+
+test_that("One-hot encoding supports single-level factors/characters and all-unseen test sets", {
+  x_single_chr <- rep("only", 4)
+  enc_chr <- oneHotInitializeAndEncode(x_single_chr)
+  expect_equal(enc_chr$unique_levels, "only")
+  expect_equal(enc_chr$Xtilde, cbind(rep(1, 4), rep(0, 4)))
+
+  x_single_fac <- factor(rep("only", 4), levels = c("only", "unused"))
+  enc_fac <- oneHotInitializeAndEncode(x_single_fac)
+  expect_equal(enc_fac$unique_levels, "only")
+  expect_equal(enc_fac$Xtilde, cbind(rep(1, 4), rep(0, 4)))
+
+  test_mix <- oneHotEncode(c("only", "unseen"), enc_fac$unique_levels)
+  expect_equal(test_mix, matrix(c(1, 0, 0, 1), nrow = 2, byrow = TRUE))
+
+  test_all_unseen <- oneHotEncode("brand_new", c("a", "b", "c"))
+  expect_equal(test_all_unseen, matrix(c(0, 0, 0, 1), nrow = 1))
+})

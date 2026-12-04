@@ -56,7 +56,7 @@ that of \code{X_train}.}
 
 \item{Z_test}{(Optional) Test set of (continuous or binary) treatment assignments.}
 
-\item{propensity_test}{(Optional) Vector of propensity scores. If not provided, this will be estimated from the data.}
+\item{propensity_test}{(Optional) Test set vector of propensity scores. Must be provided if \code{propensity_train} and \code{X_test} are provided (unless \code{propensity_covariate} is \code{'none'}). If \code{propensity_train} is not provided (and \code{X_test} and \code{Z_test} are), this will be estimated from the data.}
 
 \item{rfx_group_ids_test}{(Optional) Test set group labels used for an additive random effects model.
 We do not currently support (but plan to in the near future), test set evaluation for group labels

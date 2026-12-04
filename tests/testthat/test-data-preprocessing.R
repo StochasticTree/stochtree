@@ -303,3 +303,54 @@ test_that("Matrix-trained BART preprocessor has clean numeric_vars after reload"
   expect_equal(nv, paste0("x", 1:4))
   expect_false(anyNA(nv))
 })
+
+test_that("DataFrame and matrix preprocessors support logical columns and reject unsupported types", {
+  skip_on_cran()
+
+  df <- data.frame(
+    x = c(0.1, 0.5, 0.9, 1.3),
+    flag = c(FALSE, TRUE, FALSE, TRUE),
+    const_cat = factor(rep("red", 4))
+  )
+  prep <- preprocessTrainData(df)
+  expect_equal(prep$metadata$feature_types, c(0L, 1L, 1L, 1L))
+  expect_equal(
+    prep$data,
+    matrix(
+      c(
+        0.1, 0, 1, 0,
+        0.5, 1, 1, 0,
+        0.9, 0, 1, 0,
+        1.3, 1, 1, 0
+      ),
+      nrow = 4,
+      byrow = TRUE
+    )
+  )
+
+  md_rt <- createPreprocessorFromJsonString(
+    savePreprocessorToJsonString(prep$metadata)
+  )
+  expect_equal(md_rt$feature_types, c(0L, 1L, 1L, 1L))
+  expect_equal(preprocessPredictionData(df, md_rt), prep$data)
+
+  # Logical matrix
+  lmat <- matrix(c(TRUE, FALSE, FALSE, TRUE), ncol = 2)
+  prep_lmat <- preprocessTrainData(lmat)
+  expect_equal(prep_lmat$metadata$feature_types, c(1L, 1L))
+  expect_equal(
+    unname(prep_lmat$data),
+    matrix(c(1, 0, 0, 1), ncol = 2)
+  )
+  expect_equal(
+    unname(preprocessPredictionData(lmat, prep_lmat$metadata)),
+    matrix(c(1, 0, 0, 1), ncol = 2)
+  )
+
+  # Unsupported Date column raises a clear error
+  df_date <- data.frame(
+    x = c(1.0, 2.0, 3.0),
+    dt = as.Date(c("2020-01-01", "2020-01-02", "2020-01-03"))
+  )
+  expect_error(preprocessTrainData(df_date), "unsupported type")
+})
