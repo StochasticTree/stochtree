@@ -4,6 +4,7 @@
  */
 #include <gtest/gtest.h>
 #include <testutils.h>
+#include <stochtree/container.h>
 #include <stochtree/data.h>
 #include <stochtree/ensemble.h>
 #include <stochtree/leaf_model.h>
@@ -506,6 +507,73 @@ TEST(Forest, EvaluateProposedSplitIncludesAllObservationsAcrossThreadCounts) {
     EXPECT_DOUBLE_EQ(std::get<1>(eval_mt), std::get<1>(eval_single));
   }
 }
+
+TEST(Forest, ContainerBoundsAndTreeCountSync) {
+  StochTree::ForestContainer container(3, 1, true, false);
+  EXPECT_EQ(container.NumTrees(), 3);
+  EXPECT_EQ(container.NumSamples(), 0);
+
+  // Out-of-bounds checks on empty container
+  EXPECT_THROW(container.GetEnsemble(0), std::runtime_error);
+  EXPECT_THROW(container.GetEnsemble(-1), std::runtime_error);
+  EXPECT_THROW(container.DeleteSample(0), std::runtime_error);
+  EXPECT_THROW(container.AddToForest(0, 1.0), std::runtime_error);
+  EXPECT_THROW(container.MultiplyForest(0, 2.0), std::runtime_error);
+
+  container.AddSamples(2);
+  EXPECT_EQ(container.NumSamples(), 2);
+  EXPECT_EQ(container.NumTrees(), 3);
+
+  // Out-of-bounds checks on populated container, ensemble, and tree
+  EXPECT_THROW(container.GetEnsemble(-1), std::runtime_error);
+  EXPECT_THROW(container.GetEnsemble(2), std::runtime_error);
+  EXPECT_THROW(container.NumTrees(-1), std::runtime_error);
+  EXPECT_THROW(container.NumTrees(2), std::runtime_error);
+  EXPECT_THROW(container.DeleteSample(-1), std::runtime_error);
+  EXPECT_THROW(container.DeleteSample(2), std::runtime_error);
+  EXPECT_THROW(container.MergeForests(0, 0), std::runtime_error);
+  EXPECT_THROW(container.MergeForests(0, 2), std::runtime_error);
+
+  StochTree::TreeEnsemble* ens0 = container.GetEnsemble(0);
+  EXPECT_THROW(ens0->GetTree(-1), std::runtime_error);
+  EXPECT_THROW(ens0->GetTree(3), std::runtime_error);
+  EXPECT_THROW(ens0->TreeMaxDepth(3), std::runtime_error);
+  EXPECT_THROW(ens0->MergeForest(*ens0), std::runtime_error);
+
+  StochTree::Tree* tree0 = ens0->GetTree(0);
+  EXPECT_NO_THROW(tree0->CheckValidNodeId(0));
+  EXPECT_THROW(tree0->CheckValidNodeId(-1), std::runtime_error);
+  EXPECT_THROW(tree0->CheckValidNodeId(1), std::runtime_error);
+  tree0->ExpandNode(0, 0, 0.5, -1.0, 1.0);
+  EXPECT_NO_THROW(tree0->CheckValidNodeId(1));
+  EXPECT_NO_THROW(tree0->CheckValidNodeId(2));
+  tree0->CollapseToLeaf(0, 0.0);
+  EXPECT_THROW(tree0->CheckValidNodeId(1), std::runtime_error);
+  EXPECT_THROW(tree0->CheckValidNodeId(2), std::runtime_error);
+
+  // Merging forest 1 into forest 0 creates heterogeneous tree counts until sample 1 is deleted
+  container.MergeForests(0, 1);
+  EXPECT_EQ(container.NumTrees(), -1);
+  EXPECT_EQ(container.NumTrees(0), 6);
+  EXPECT_EQ(container.NumTrees(1), 3);
+  EXPECT_THROW(container.AddSamples(1), std::runtime_error);
+
+  container.DeleteSample(1);
+  EXPECT_EQ(container.NumSamples(), 1);
+  EXPECT_EQ(container.NumTrees(), 6);
+  EXPECT_EQ(container.NumTrees(0), 6);
+
+  // JSON round-trip preserves updated num_trees on freshly constructed placeholder container
+  std::string dumped = container.DumpJsonString();
+  StochTree::ForestContainer reloaded(0, 0, false, false);
+  reloaded.LoadFromJsonString(dumped);
+  EXPECT_EQ(reloaded.NumSamples(), 1);
+  EXPECT_EQ(reloaded.NumTrees(), 6);
+  EXPECT_EQ(reloaded.OutputDimension(), 1);
+  EXPECT_TRUE(reloaded.IsLeafConstant());
+  EXPECT_FALSE(reloaded.IsExponentiated());
+}
+
 
 
 

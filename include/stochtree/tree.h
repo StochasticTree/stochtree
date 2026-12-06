@@ -352,6 +352,19 @@ class Tree {
   }
 
   /*!
+   * \brief Validate that `nid` is an in-bounds, non-deleted node ID
+   * \param nid ID of node being queried
+   */
+  void CheckValidNodeId(std::int32_t nid) const {
+    if (nid < 0 || nid >= num_nodes) {
+      Log::Fatal("Node ID %d out of range [0, %d)", nid, num_nodes);
+    }
+    if (node_deleted_[nid]) {
+      Log::Fatal("Node ID %d refers to a deleted node", nid);
+    }
+  }
+
+  /*!
    * \brief Get parameter value of a node (typically though not necessarily a leaf node)
    * \param nid ID of node being queried
    */

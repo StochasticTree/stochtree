@@ -43,7 +43,8 @@ def compute_forest_leaf_indices(
 
     Returns
     -------
-    Numpy array with dimensions `num_obs` by `num_trees`, where `num_obs` is the number of rows in `covariates` and `num_trees` is the number of trees in the relevant forest of `model_object`.
+    np.ndarray
+        2D integer numpy array of shape ``(num_obs * num_trees, len(forest_inds))``, where ``num_obs`` is the number of rows in ``covariates``, ``num_trees`` is the number of trees in each requested forest of ``model_object``, and each column contains the tree-major leaf indices for one requested forest draw.
 
     Notes
     -----
@@ -83,6 +84,10 @@ def compute_forest_leaf_indices(
     else:
         model_type = "forest"
     if model_type == "bart":
+        if forest_type not in ["mean", "variance"]:
+            raise ValueError(
+                "forest_type must be either 'mean' or 'variance' for a BARTModel"
+            )
         if forest_type == "mean":
             if not model_object.include_mean_forest:
                 raise ValueError(
@@ -96,6 +101,10 @@ def compute_forest_leaf_indices(
                 )
             forest_container = model_object.forest_container_variance
     elif model_type == "bcf":
+        if forest_type not in ["prognostic", "treatment", "variance"]:
+            raise ValueError(
+                "forest_type must be 'prognostic', 'treatment', or 'variance' for a BCFModel"
+            )
         if forest_type == "prognostic":
             forest_container = model_object.forest_container_mu
         elif forest_type == "treatment":
@@ -130,11 +139,15 @@ def compute_forest_leaf_indices(
                     raise ValueError(
                         "Propensity scores not provided, but no propensity model was trained during sampling"
                     )
-                propensity = np.mean(
-                    model_object.bart_propensity_model.predict(covariates),
-                    axis=1,
-                    keepdims=True,
+                propensity = model_object.bart_propensity_model.predict(
+                    X=covariates_processed, terms="y_hat", type="mean"
                 )
+            else:
+                propensity = np.asarray(propensity)
+                if propensity.shape[0] != covariates_processed.shape[0]:
+                    raise ValueError(
+                        "covariates and propensity must have the same number of rows"
+                    )
             covariates_processed = np.c_[covariates_processed, propensity]
     covariates_processed = np.asfortranarray(covariates_processed)
 
@@ -225,6 +238,10 @@ def compute_forest_max_leaf_index(
     else:
         model_type = "forest"
     if model_type == "bart":
+        if forest_type not in ["mean", "variance"]:
+            raise ValueError(
+                "forest_type must be either 'mean' or 'variance' for a BARTModel"
+            )
         if forest_type == "mean":
             if not model_object.include_mean_forest:
                 raise ValueError(
@@ -238,6 +255,10 @@ def compute_forest_max_leaf_index(
                 )
             forest_container = model_object.forest_container_variance
     elif model_type == "bcf":
+        if forest_type not in ["prognostic", "treatment", "variance"]:
+            raise ValueError(
+                "forest_type must be 'prognostic', 'treatment', or 'variance' for a BCFModel"
+            )
         if forest_type == "prognostic":
             forest_container = model_object.forest_container_mu
         elif forest_type == "treatment":

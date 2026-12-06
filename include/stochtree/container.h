@@ -49,7 +49,13 @@ class ForestContainer {
    * \param outbound_forest_index Index of the forest that will be appended
    */
   void MergeForests(int inbound_forest_index, int outbound_forest_index) {
+    CheckValidSampleIndex(inbound_forest_index);
+    CheckValidSampleIndex(outbound_forest_index);
+    if (inbound_forest_index == outbound_forest_index) {
+      Log::Fatal("Cannot merge a forest into itself");
+    }
     forests_[inbound_forest_index]->MergeForest(*forests_[outbound_forest_index]);
+    RecomputeNumTrees();
   }
   /*!
    * \brief Add a constant value to every leaf of every tree of a specified forest
@@ -58,6 +64,7 @@ class ForestContainer {
    * \param constant_value Value to add to every leaf of every tree of the forest at `forest_index`
    */
   void AddToForest(int forest_index, double constant_value) {
+    CheckValidSampleIndex(forest_index);
     forests_[forest_index]->AddValueToLeaves(constant_value);
   }
   /*!
@@ -67,6 +74,7 @@ class ForestContainer {
    * \param constant_multiple Value to multiply through by every leaf of every tree of the forest at `forest_index`
    */
   void MultiplyForest(int forest_index, double constant_multiple) {
+    CheckValidSampleIndex(forest_index);
     forests_[forest_index]->MultiplyLeavesByValue(constant_multiple);
   }
   /*!
@@ -141,18 +149,34 @@ class ForestContainer {
                                  Eigen::Map<Eigen::Matrix<int, Eigen::Dynamic, Eigen::Dynamic, Eigen::ColMajor>>& output, 
                                  std::vector<int>& forest_indices, int num_trees, data_size_t n);
 
-  inline TreeEnsemble* GetEnsemble(int i) {return forests_[i].get();}
+  inline TreeEnsemble* GetEnsemble(int i) {
+    CheckValidForestSlot(i);
+    return forests_[i].get();
+  }
   inline int32_t NumSamples() {return num_samples_;}
   inline int32_t NumTrees() {return num_trees_;}  
-  inline int32_t NumTrees(int ensemble_num) {return forests_[ensemble_num]->NumTrees();}
-  inline int32_t NumLeaves(int ensemble_num) {return forests_[ensemble_num]->NumLeaves();}
-  inline int32_t EnsembleTreeMaxDepth(int ensemble_num, int tree_num) {return forests_[ensemble_num]->TreeMaxDepth(tree_num);}
-  inline double EnsembleAverageMaxDepth(int ensemble_num) {return forests_[ensemble_num]->AverageMaxDepth();}
+  inline int32_t NumTrees(int ensemble_num) {
+    CheckValidSampleIndex(ensemble_num);
+    return forests_[ensemble_num]->NumTrees();
+  }
+  inline int32_t NumLeaves(int ensemble_num) {
+    CheckValidSampleIndex(ensemble_num);
+    return forests_[ensemble_num]->NumLeaves();
+  }
+  inline int32_t EnsembleTreeMaxDepth(int ensemble_num, int tree_num) {
+    CheckValidSampleIndex(ensemble_num);
+    return forests_[ensemble_num]->TreeMaxDepth(tree_num);
+  }
+  inline double EnsembleAverageMaxDepth(int ensemble_num) {
+    CheckValidSampleIndex(ensemble_num);
+    return forests_[ensemble_num]->AverageMaxDepth();
+  }
   inline double AverageMaxDepth() {
     double numerator = 0.;
     double denominator = 0.;
     for (int i = 0; i < num_samples_; i++) {
-      for (int j = 0; j < num_trees_; j++) {
+      int n_trees = forests_[i]->NumTrees();
+      for (int j = 0; j < n_trees; j++) {
         numerator += static_cast<double>(forests_[i]->TreeMaxDepth(j));
         denominator += 1.;
       }
@@ -160,14 +184,32 @@ class ForestContainer {
     return numerator / denominator;
   }
   inline int32_t OutputDimension() {return output_dimension_;}
-  inline int32_t OutputDimension(int ensemble_num) {return forests_[ensemble_num]->OutputDimension();}
+  inline int32_t OutputDimension(int ensemble_num) {
+    CheckValidSampleIndex(ensemble_num);
+    return forests_[ensemble_num]->OutputDimension();
+  }
   inline bool IsLeafConstant() {return is_leaf_constant_;}
-  inline bool IsLeafConstant(int ensemble_num) {return forests_[ensemble_num]->IsLeafConstant();}
+  inline bool IsLeafConstant(int ensemble_num) {
+    CheckValidSampleIndex(ensemble_num);
+    return forests_[ensemble_num]->IsLeafConstant();
+  }
   inline bool IsExponentiated() {return is_exponentiated_;}
-  inline bool IsExponentiated(int ensemble_num) {return forests_[ensemble_num]->IsExponentiated();}
-  inline bool AllRoots(int ensemble_num) {return forests_[ensemble_num]->AllRoots();}
-  inline void SetLeafValue(int ensemble_num, double leaf_value) {forests_[ensemble_num]->SetLeafValue(leaf_value);}
-  inline void SetLeafVector(int ensemble_num, std::vector<double>& leaf_vector) {forests_[ensemble_num]->SetLeafVector(leaf_vector);}
+  inline bool IsExponentiated(int ensemble_num) {
+    CheckValidSampleIndex(ensemble_num);
+    return forests_[ensemble_num]->IsExponentiated();
+  }
+  inline bool AllRoots(int ensemble_num) {
+    CheckValidForestSlot(ensemble_num);
+    return forests_[ensemble_num]->AllRoots();
+  }
+  inline void SetLeafValue(int ensemble_num, double leaf_value) {
+    CheckValidForestSlot(ensemble_num);
+    forests_[ensemble_num]->SetLeafValue(leaf_value);
+  }
+  inline void SetLeafVector(int ensemble_num, std::vector<double>& leaf_vector) {
+    CheckValidForestSlot(ensemble_num);
+    forests_[ensemble_num]->SetLeafVector(leaf_vector);
+  }
   inline void IncrementSampleCount() {num_samples_++;}
 
   void SaveToJsonFile(std::string filename) {
@@ -211,6 +253,32 @@ class ForestContainer {
   void append_from_json(const nlohmann::json& forest_container_json);
 
  private:
+  void CheckValidSampleIndex(int i) const {
+    if (i < 0 || i >= num_samples_) {
+      Log::Fatal("Forest index %d out of range [0, %d)", i, num_samples_);
+    }
+  }
+
+  void CheckValidForestSlot(int i) const {
+    if (i < 0 || i >= static_cast<int>(forests_.size())) {
+      Log::Fatal("Forest index %d out of range [0, %d)", i, static_cast<int>(forests_.size()));
+    }
+  }
+
+  void RecomputeNumTrees() {
+    if (num_samples_ <= 0) {
+      return;
+    }
+    int first_num_trees = forests_[0]->NumTrees();
+    for (int i = 1; i < num_samples_; i++) {
+      if (forests_[i]->NumTrees() != first_num_trees) {
+        num_trees_ = -1;
+        return;
+      }
+    }
+    num_trees_ = first_num_trees;
+  }
+
   std::vector<std::unique_ptr<TreeEnsemble>> forests_;
   int num_samples_;
   int num_trees_;

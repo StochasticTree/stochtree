@@ -26,8 +26,9 @@
 #' Minimal input validation and error checks are performed -- users are responsible for providing the correct inputs.
 #' For tutorials on the "proper" usage of the stochtree's advanced workflow, we provide several vignettes at <https://stochtree.ai/>
 #' @returns
-#' `computeForestLeafIndices` returns a vector of size `num_obs * num_trees`, where `num_obs = nrow(covariates)`
-#' and `num_trees` is the number of trees in the relevant forest of `model_object`.
+#' `computeForestLeafIndices` returns a matrix of size `num_obs * num_trees` by `length(forest_inds)`,
+#' where `num_obs = nrow(covariates)`, `num_trees` is the number of trees in each requested forest of `model_object`,
+#' and each column contains the tree-major leaf indices for one requested forest draw.
 #'
 #' `computeForestLeafVariances` returns a vector of size `length(forest_inds)` with the leaf scale parameter for each requested forest.
 #'
@@ -37,8 +38,8 @@
 #' y <- -5 + 10*(X[,1] > 0.5) + rnorm(100)
 #' bart_model <- bart(X, y, num_gfr=0, num_mcmc=10)
 #' leaf_indices <- computeForestLeafIndices(bart_model, X, "mean")
-#' leaf_indices <- computeForestLeafIndices(bart_model, X, "mean", 0)
-#' leaf_indices <- computeForestLeafIndices(bart_model, X, "mean", c(1,3,9))
+#' leaf_indices <- computeForestLeafIndices(bart_model, X, "mean", forest_inds = 0)
+#' leaf_indices <- computeForestLeafIndices(bart_model, X, "mean", forest_inds = c(1,3,9))
 #' leaf_variances <- computeForestLeafVariances(bart_model, "mean")
 #' leaf_variances <- computeForestLeafVariances(bart_model, "mean", 0)
 #' leaf_variances <- computeForestLeafVariances(bart_model, "mean", c(1,3,5))
@@ -154,12 +155,12 @@ computeForestLeafIndices <- function(
         if (!model_object$model_params$internal_propensity_model) {
           stop("propensity must be provided for this model")
         }
-        # Compute propensity score using the internal bart model
-        propensity <- rowMeans(
-          predict(
-            model_object$bart_propensity_model,
-            X = covariates
-          )$y_hat
+        # Compute propensity score using the internal bart model on preprocessed covariates
+        propensity <- predict(
+          model_object$bart_propensity_model,
+          X = covariates_processed,
+          type = "mean",
+          terms = "y_hat"
         )
       }
       covariates_processed <- cbind(covariates_processed, propensity)
@@ -169,7 +170,7 @@ computeForestLeafIndices <- function(
   # Preprocess forest indices
   num_forests <- forest_container$num_samples()
   if (is.null(forest_inds)) {
-    forest_inds <- as.integer(1:num_forests - 1)
+    forest_inds <- as.integer(seq_len(num_forests) - 1L)
   } else {
     stopifnot(all(forest_inds <= num_forests - 1))
     stopifnot(all(forest_inds >= 0))
@@ -361,7 +362,7 @@ computeForestMaxLeafIndex <- function(
   # Preprocess forest indices
   num_forests <- forest_container$num_samples()
   if (is.null(forest_inds)) {
-    forest_inds <- as.integer(1:num_forests - 1)
+    forest_inds <- as.integer(seq_len(num_forests) - 1L)
   } else {
     stopifnot(all(forest_inds <= num_forests - 1))
     stopifnot(all(forest_inds >= 0))
@@ -370,7 +371,7 @@ computeForestMaxLeafIndex <- function(
 
   # Compute leaf indices
   output <- rep(NA, length(forest_inds))
-  for (i in 1:length(forest_inds)) {
+  for (i in seq_along(forest_inds)) {
     output[i] <- forest_container_get_max_leaf_index_cpp(
       forest_container$forest_container_ptr,
       forest_inds[i]

@@ -29,17 +29,24 @@ ForestContainer::ForestContainer(int num_samples, int num_trees, int output_dime
 }
 
 void ForestContainer::CopyFromPreviousSample(int new_sample_id, int previous_sample_id) {
+  CheckValidSampleIndex(new_sample_id);
+  CheckValidSampleIndex(previous_sample_id);
   forests_[new_sample_id].reset(new TreeEnsemble(*forests_[previous_sample_id]));
 }
 
 void ForestContainer::DeleteSample(int sample_num) {
+  CheckValidSampleIndex(sample_num);
   forests_.erase(forests_.begin() + sample_num);
   num_samples_--;
+  if (num_samples_ > 0 && num_trees_ < 0) {
+    RecomputeNumTrees();
+  }
 }
 
 void ForestContainer::AddSample(TreeEnsemble& forest) {
   forests_.push_back(std::make_unique<TreeEnsemble>(forest));
   num_samples_++;
+  RecomputeNumTrees();
 }
 
 void ForestContainer::InitializeRoot(double leaf_value) {
@@ -68,6 +75,12 @@ void ForestContainer::InitializeRoot(std::vector<double>& leaf_vector) {
 
 void ForestContainer::AddSamples(int num_samples) {
   CHECK(initialized_);
+  if (num_samples < 0) {
+    Log::Fatal("num_samples must be non-negative, got %d", num_samples);
+  }
+  if (num_trees_ < 0) {
+    Log::Fatal("Cannot add default samples when forests in container have differing tree counts");
+  }
   int total_new_samples = num_samples + num_samples_;
   forests_.resize(total_new_samples);
   for (int i = num_samples_; i < total_new_samples; i++) {
@@ -133,6 +146,7 @@ void ForestContainer::PredictRawInPlace(ForestDataset& dataset, std::vector<doub
 }
 
 void ForestContainer::PredictRawInPlace(ForestDataset& dataset, int forest_num, std::vector<double>& output) {
+  CheckValidSampleIndex(forest_num);
   data_size_t n = dataset.NumObservations();
   data_size_t total_output_size = n * output_dimension_;
   CHECK_EQ(total_output_size, output.size());
@@ -142,6 +156,7 @@ void ForestContainer::PredictRawInPlace(ForestDataset& dataset, int forest_num, 
 }
 
 void ForestContainer::PredictRawSingleTreeInPlace(ForestDataset& dataset, int forest_num, int tree_num, std::vector<double>& output) {
+  CheckValidSampleIndex(forest_num);
   data_size_t n = dataset.NumObservations();
   data_size_t total_output_size = n * output_dimension_;
   CHECK_EQ(total_output_size, output.size());
@@ -158,6 +173,10 @@ void ForestContainer::PredictLeafIndicesInplace(
   int forest_id;
   for (int i = 0; i < num_forests; i++) {
     forest_id = forest_indices[i];
+    CheckValidSampleIndex(forest_id);
+    if (forests_[forest_id]->NumTrees() != num_trees) {
+      Log::Fatal("Forest %d has %d trees, expected %d", forest_id, forests_[forest_id]->NumTrees(), num_trees);
+    }
     forests_[forest_id]->PredictLeafIndicesInplace(covariates, output, i, num_trees, n);
   }
 }
@@ -195,9 +214,10 @@ void ForestContainer::from_json(const json& forest_container_json) {
   forests_.resize(this->num_samples_);
   for (int i = 0; i < this->num_samples_; i++) {
     forest_label = "forest_" + std::to_string(i);
-    forests_[i] = std::make_unique<TreeEnsemble>(this->num_trees_, this->output_dimension_, this->is_leaf_constant_, this->is_exponentiated_);
+    forests_[i] = std::make_unique<TreeEnsemble>(0, this->output_dimension_, this->is_leaf_constant_, this->is_exponentiated_);
     forests_[i]->from_json(forest_container_json.at(forest_label));
   }
+  RecomputeNumTrees();
 }
 
 /*! \brief Append forests to a container from a JSON forest specification */
@@ -216,10 +236,11 @@ void ForestContainer::append_from_json(const json& forest_container_json) {
   for (int i = 0; i < forest_container_json.at("num_samples"); i++) {
     forest_ind = this->num_samples_ + i;
     forest_label = "forest_" + std::to_string(i);
-    forests_.push_back(std::make_unique<TreeEnsemble>(this->num_trees_, this->output_dimension_, this->is_leaf_constant_, this->is_exponentiated_));
+    forests_.push_back(std::make_unique<TreeEnsemble>(0, this->output_dimension_, this->is_leaf_constant_, this->is_exponentiated_));
     forests_[forest_ind]->from_json(forest_container_json.at(forest_label));
   }
   this->num_samples_ += new_num_samples;
+  RecomputeNumTrees();
 }
 
 } // namespace StochTree
