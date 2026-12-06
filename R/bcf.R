@@ -1799,7 +1799,7 @@ bcf <- function(
   # Delete GFR samples from these containers after the fact if desired
   # num_retained_samples <- ifelse(keep_gfr, num_gfr, 0) + ifelse(keep_burnin, num_burnin, 0) + num_mcmc
   num_retained_samples <- num_gfr +
-    ifelse(keep_burnin, num_burnin, 0) +
+    ifelse(keep_burnin, num_burnin * num_chains, 0) +
     num_mcmc * num_chains
   if (sample_sigma2_global) {
     global_var_samples <- rep(NA, num_retained_samples)
@@ -3234,11 +3234,13 @@ bcf <- function(
       ]
     }
     muhat_train_raw <- muhat_train_raw[,
-      (num_gfr + 1):ncol(muhat_train_raw)
+      (num_gfr + 1):ncol(muhat_train_raw),
+      drop = FALSE
     ]
     if (include_variance_forest) {
       sigma2_x_train_raw <- sigma2_x_train_raw[,
-        (num_gfr + 1):ncol(sigma2_x_train_raw)
+        (num_gfr + 1):ncol(sigma2_x_train_raw),
+        drop = FALSE
       ]
     }
     num_retained_samples <- num_retained_samples - num_gfr
@@ -3296,7 +3298,12 @@ bcf <- function(
     )
     for (i in 1:nrow(Z_train)) {
       treatment_term_train[i, ] <- colSums(
-        tau_hat_train[i, , ] * Z_train[i, ]
+        matrix(
+          tau_hat_train[i, , ],
+          nrow = ncol(Z_train),
+          ncol = tau_num_samples
+        ) *
+          Z_train[i, ]
       )
     }
   } else {
@@ -3358,7 +3365,12 @@ bcf <- function(
       )
       for (i in 1:nrow(Z_test)) {
         treatment_term_test[i, ] <- colSums(
-          tau_hat_test[i, , ] * Z_test[i, ]
+          matrix(
+            tau_hat_test[i, , ],
+            nrow = ncol(Z_test),
+            ncol = tau_num_samples
+          ) *
+            Z_test[i, ]
         )
       }
     } else {
@@ -3411,15 +3423,18 @@ bcf <- function(
   # Rescale variance forest prediction by global sigma2 (sampled or constant)
   if (include_variance_forest) {
     if (sample_sigma2_global) {
-      sigma2_x_hat_train <- sapply(1:num_retained_samples, function(i) {
-        sigma2_x_hat_train[, i] * sigma2_global_samples[i]
-      })
+      sigma2_x_hat_train <- sweep(
+        sigma2_x_hat_train,
+        2,
+        sigma2_global_samples,
+        "*"
+      )
       if (has_test) {
-        sigma2_x_hat_test <- sapply(
-          1:num_retained_samples,
-          function(i) {
-            sigma2_x_hat_test[, i] * sigma2_global_samples[i]
-          }
+        sigma2_x_hat_test <- sweep(
+          sigma2_x_hat_test,
+          2,
+          sigma2_global_samples,
+          "*"
         )
       }
     } else {
@@ -3914,9 +3929,12 @@ predict.bcfmodel <- function(
   if (predict_variance_forest) {
     if (object$model_params$sample_sigma2_global) {
       sigma2_global_samples <- object$sigma2_global_samples
-      variance_forest_predictions <- sapply(1:num_samples, function(i) {
-        s_x_raw[, i] * sigma2_global_samples[i]
-      })
+      variance_forest_predictions <- sweep(
+        s_x_raw,
+        2,
+        sigma2_global_samples,
+        "*"
+      )
     } else {
       variance_forest_predictions <- s_x_raw *
         initial_sigma2 *
@@ -3989,7 +4007,14 @@ predict.bcfmodel <- function(
       tau_num_samples <- tau_dim[3]
       treatment_term <- matrix(NA_real_, nrow = tau_num_obs, tau_num_samples)
       for (i in 1:nrow(Z)) {
-        treatment_term[i, ] <- colSums(cate_hat_forest[i, , ] * Z[i, ])
+        treatment_term[i, ] <- colSums(
+          matrix(
+            cate_hat_forest[i, , ],
+            nrow = ncol(Z),
+            ncol = tau_num_samples
+          ) *
+            Z[i, ]
+        )
       }
     } else {
       treatment_term <- cate_hat_forest * as.numeric(Z)
@@ -4035,15 +4060,29 @@ predict.bcfmodel <- function(
   # Add raw RFX predictions to mu and tau if warranted by the RFX model spec
   if (predict_prog_function) {
     if (mu_prog_separate) {
-      prognostic_function <- mu_hat_forest + rfx_predictions_raw[, 1, ]
+      prognostic_function <- mu_hat_forest +
+        matrix(
+          rfx_predictions_raw[, 1, ],
+          nrow = nrow(X),
+          ncol = object$model_params$num_samples
+        )
     } else {
       prognostic_function <- mu_hat_forest
     }
   }
   if (predict_cate_function) {
     if (tau_cate_separate) {
-      cate <- (cate_hat_forest +
-        rfx_predictions_raw[, 2:ncol(rfx_basis), ])
+      if (object$model_params$multivariate_treatment) {
+        cate <- cate_hat_forest +
+          rfx_predictions_raw[, 2:ncol(rfx_basis), , drop = FALSE]
+      } else {
+        cate <- cate_hat_forest +
+          matrix(
+            rfx_predictions_raw[, 2, ],
+            nrow = nrow(X),
+            ncol = object$model_params$num_samples
+          )
+      }
     } else {
       cate <- cate_hat_forest
     }
@@ -5879,25 +5918,6 @@ createBCFModelFromCombinedJson <- function(json_object_list) {
       }
     }
   }
-  if (model_params[["sample_sigma2_leaf_tau"]]) {
-    for (i in 1:length(json_object_list)) {
-      json_object <- json_object_list[[i]]
-      if (i == 1) {
-        output[["sigma2_leaf_tau_samples"]] <- json_object$get_vector(
-          "sigma2_leaf_tau_samples",
-          "parameters"
-        )
-      } else {
-        output[["sigma2_leaf_tau_samples"]] <- c(
-          output[["sigma2_leaf_tau_samples"]],
-          json_object$get_vector(
-            "sigma2_leaf_tau_samples",
-            "parameters"
-          )
-        )
-      }
-    }
-  }
   .b_use_new_names <- has_subfolder_field("parameters", "b1_samples")
   if (model_params[["adaptive_coding"]]) {
     if (!.b_use_new_names) {
@@ -6334,25 +6354,6 @@ createBCFModelFromCombinedJsonString <- function(json_string_list) {
           output[["sigma2_leaf_mu_samples"]],
           json_object$get_vector(
             "sigma2_leaf_mu_samples",
-            "parameters"
-          )
-        )
-      }
-    }
-  }
-  if (model_params[["sample_sigma2_leaf_tau"]]) {
-    for (i in 1:length(json_object_list)) {
-      json_object <- json_object_list[[i]]
-      if (i == 1) {
-        output[["sigma2_leaf_tau_samples"]] <- json_object$get_vector(
-          "sigma2_leaf_tau_samples",
-          "parameters"
-        )
-      } else {
-        output[["sigma2_leaf_tau_samples"]] <- c(
-          output[["sigma2_leaf_tau_samples"]],
-          json_object$get_vector(
-            "sigma2_leaf_tau_samples",
             "parameters"
           )
         )
