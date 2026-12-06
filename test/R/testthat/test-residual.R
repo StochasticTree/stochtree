@@ -109,7 +109,7 @@ test_that("Residual updates correctly propagated after forest sampling step", {
   updated_resid = residual$get_data()
 
   # Assertion
-  expect_equal(expected_resid, updated_resid)
+  expect_equal(expected_resid, updated_resid, tolerance = 1e-12)
 })
 
 test_that("prepare_for_sampler and adjust_residual handle nonzero initial forest", {

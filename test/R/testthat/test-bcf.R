@@ -1191,97 +1191,310 @@ test_that("BCF with standardize = FALSE handles nonzero outcome mean", {
 test_that("Variance forest weights propagate into BCF random effects, tau_0, and adaptive coding", {
   skip_on_cran()
 
-  # 1. BCF random effects posterior SD with a variance forest (#457)
-  num_groups <- 10
-  group_size <- 10
-  n <- num_groups * group_size
-  group <- rep(seq_len(num_groups), each = group_size)
+  # 1. Exact scale-invariance identity for BCF RFX + variance forest (#457):
+  # warm-starting from a heteroskedastic 1-tree variance forest v(x)/c with
+  # sigma2_global_init = c * s0 and var_forest_prior_scale = b_forest / c leaves
+  # effective observation variance s0 * v(x) invariant, so mu_hat, tau_hat, sigma2_x,
+  # and rfx match to 1e-12 across MCMC steps iff exp(f_v(x_i)) is propagated to RFX.
+  n <- 40
+  group <- rep(1:4, each = n / 4)
   idx <- seq_len(n)
-  X <- cbind(sin(idx), cos(idx))
-  Z <- as.numeric(idx %% 2 == 0)
+  X <- cbind(ifelse(idx <= n / 2, 0.0, 1.0), sin(idx))
+  Z <- rep(c(0, 1), length.out = n)
   pi_vec <- rep(0.5, n)
-  group_effects <- seq(-3, 3, length.out = num_groups)
-  y <- group_effects[group] + 0.5 * Z + 0.05 * sin(7 * idx)
+  y <- c(-3.0, -1.0, 1.0, 3.0)[group] + 1.5 * Z + 0.2 * cos(3 * idx)
+  c_scale <- 100.0
+  set.seed(NULL)
+  rfx_step_seed <- sample.int(1000000L, 1L)
 
-  m_rfx <- bcf(
+  init_m <- suppressWarnings(bcf(
     X_train = X,
     Z_train = Z,
     y_train = y,
     propensity_train = pi_vec,
     rfx_group_ids_train = group,
-    num_gfr = 5,
-    num_burnin = 60,
-    num_mcmc = 60,
-    general_params = list(random_seed = 1, propensity_covariate = "none", num_chains = 2),
-    prognostic_forest_params = list(num_trees = 10),
-    treatment_effect_forest_params = list(num_trees = 5),
-    variance_forest_params = list(num_trees = 10),
+    num_gfr = 0,
+    num_burnin = 0,
+    num_mcmc = 1,
+    general_params = list(
+      standardize = FALSE,
+      sigma2_global_init = 1.5,
+      propensity_covariate = "none",
+      adaptive_coding = FALSE
+    ),
+    prognostic_forest_params = list(
+      num_trees = 5,
+      alpha = 0.0,
+      sample_sigma2_leaf = FALSE,
+      sigma2_leaf_init = 0.2
+    ),
+    treatment_effect_forest_params = list(
+      num_trees = 5,
+      alpha = 0.0,
+      sample_intercept = FALSE,
+      sample_sigma2_leaf = FALSE,
+      sigma2_leaf_init = 0.2
+    ),
+    variance_forest_params = list(num_trees = 1, alpha = 0.0),
     random_effects_params = list(model_spec = "intercept_only")
-  )
-  rfx <- predict(m_rfx, X = X, Z = Z, propensity = pi_vec, rfx_group_ids = group, terms = "rfx")
-  b <- rfx[seq(1, n, by = group_size), , drop = FALSE]
-  diff_sd <- mean(apply(sweep(b[-1, , drop = FALSE], 2, b[1, ], "-"), 1, sd))
-  expect_lt(diff_sd, 0.15)
+  ))
+  init_m$forests_mu$set_root_leaves(0, 0.0)
+  init_m$forests_tau$set_root_leaves(0, 0.0)
 
-  # 2. Heteroskedastic BCF tau_0 and adaptive_coding precision weighting (#457)
-  n_het <- 120
+  fit_bcf_rfx_scaled <- function(scale_factor) {
+    init_m$forests_variance$set_root_leaves(0, log(0.8 / scale_factor))
+    set.seed(rfx_step_seed)
+    suppressWarnings(bcf(
+      X_train = X,
+      Z_train = Z,
+      y_train = y,
+      propensity_train = pi_vec,
+      rfx_group_ids_train = group,
+      num_gfr = 0,
+      num_burnin = 0,
+      num_mcmc = 5,
+      previous_model_json = saveBCFModelToJsonString(init_m),
+      previous_model_warmstart_sample_num = 1,
+      general_params = list(
+        standardize = FALSE,
+        sigma2_global_init = scale_factor * 1.5,
+        propensity_covariate = "none",
+        adaptive_coding = FALSE,
+        random_seed = rfx_step_seed
+      ),
+      prognostic_forest_params = list(
+        num_trees = 5,
+        min_samples_leaf = 2,
+        sample_sigma2_leaf = FALSE,
+        sigma2_leaf_init = 0.2
+      ),
+      treatment_effect_forest_params = list(
+        num_trees = 5,
+        min_samples_leaf = 2,
+        sample_intercept = FALSE,
+        sample_sigma2_leaf = FALSE,
+        sigma2_leaf_init = 0.2
+      ),
+      variance_forest_params = list(
+        num_trees = 1,
+        min_samples_leaf = 2,
+        var_forest_prior_shape = 2.5,
+        var_forest_prior_scale = 1.2 / scale_factor
+      ),
+      random_effects_params = list(model_spec = "intercept_only")
+    ))
+  }
+
+  m_rfx_1 <- fit_bcf_rfx_scaled(1.0)
+  m_rfx_c <- fit_bcf_rfx_scaled(c_scale)
+  expect_equal(m_rfx_c$sigma2_x_hat_train, m_rfx_1$sigma2_x_hat_train, tolerance = 1e-12)
+  expect_equal(m_rfx_c$mu_hat_train, m_rfx_1$mu_hat_train, tolerance = 1e-12)
+  expect_equal(m_rfx_c$tau_hat_train, m_rfx_1$tau_hat_train, tolerance = 1e-12)
+  expect_equal(
+    predict(m_rfx_c, X = X, Z = Z, propensity = pi_vec, rfx_group_ids = group, terms = "rfx"),
+    predict(m_rfx_1, X = X, Z = Z, propensity = pi_vec, rfx_group_ids = group, terms = "rfx"),
+    tolerance = 1e-12
+  )
+
+  # 2. Exact 1-step equivalence (#457): warm-starting a heteroskedastic variance forest
+  # with v(x) in {0.2, 5.0} produces identical 1-step mu, tau, tau_0, and (b_0, b_1)
+  # draws to running with fixed observation_weights = 1 / v(x) in {5.0, 0.2}.
+  n_het <- 20
   half <- n_het / 2
   idx_het <- seq_len(n_het)
   X_het <- matrix(c(rep(0, half), rep(1, half)), ncol = 1)
-  Z_het <- as.numeric(idx_het %% 2 == 0)
+  Z_het <- rep(c(0, 1), length.out = n_het)
   pi_het <- rep(0.5, n_het)
-  y_het <- c(
-    2.0 * Z_het[1:half] + 0.02 * sin(5 * idx_het[1:half]),
-    -4.0 * Z_het[(half + 1):n_het] + 5.0 * sin(5 * idx_het[(half + 1):n_het])
-  )
+  y_het <- ifelse(idx_het <= half, 2.0 * Z_het, -4.0 * Z_het) + 0.1 * sin(idx_het)
+  obs_w_equiv <- ifelse(X_het[, 1] <= 0.5, 5.0, 0.2)
 
   for (spec in list(
-    list(adaptive_coding = FALSE, sample_intercept = TRUE, tau_leaf_var = 1e-8),
-    list(adaptive_coding = TRUE, sample_intercept = FALSE, tau_leaf_var = 1.0)
+    list(adaptive_coding = FALSE, sample_intercept = TRUE, tau_root = 0.0),
+    list(adaptive_coding = TRUE, sample_intercept = FALSE, tau_root = 1.0)
   )) {
-    m_het <- bcf(
+    set.seed(NULL)
+    init_seed <- sample.int(1000000L, 1L)
+    step_seed <- sample.int(1000000L, 1L)
+
+    set.seed(init_seed)
+    base_var <- suppressWarnings(bcf(
       X_train = X_het,
       Z_train = Z_het,
       y_train = y_het,
       propensity_train = pi_het,
-      num_gfr = 5,
-      num_burnin = 60,
-      num_mcmc = 60,
+      num_gfr = 0,
+      num_burnin = 0,
+      num_mcmc = 1,
       general_params = list(
-        random_seed = 2,
+        standardize = FALSE,
+        sigma2_global_init = 1.0,
         propensity_covariate = "none",
-        adaptive_coding = spec$adaptive_coding
+        adaptive_coding = spec$adaptive_coding,
+        random_seed = init_seed
       ),
       prognostic_forest_params = list(
         num_trees = 1,
-        min_samples_leaf = n_het,
+        alpha = 0.0,
         sample_sigma2_leaf = FALSE,
-        sigma2_leaf_init = 1e-8
+        sigma2_leaf_init = 0.5
       ),
       treatment_effect_forest_params = list(
         num_trees = 1,
-        min_samples_leaf = n_het,
+        alpha = 0.0,
         sample_sigma2_leaf = FALSE,
         sample_intercept = spec$sample_intercept,
-        sigma2_leaf_init = spec$tau_leaf_var
+        sigma2_leaf_init = 0.5
       ),
-      variance_forest_params = list(num_trees = 10, min_samples_leaf = 5)
+      variance_forest_params = list(num_trees = 1, alpha = 0.0)
+    ))
+    base_var$forests_mu$set_root_leaves(0, 0.0)
+    base_var$forests_tau$set_root_leaves(0, spec$tau_root)
+    if (spec$sample_intercept) {
+      base_var$tau_0_samples[1] <- 0.0
+    }
+    if (spec$adaptive_coding) {
+      base_var$b_0_samples[1] <- -0.5
+      base_var$b_1_samples[1] <- 0.5
+    }
+    base_var$forests_variance$add_numeric_split_tree(
+      0, 0, 0, 0, 0.5, log(0.2), log(5.0)
     )
-    cate_mean <- mean(m_het$tau_hat_train)
-    expect_gt(cate_mean, 1.5)
-    expect_lt(cate_mean, 2.5)
+
+    set.seed(init_seed)
+    base_obs <- bcf(
+      X_train = X_het,
+      Z_train = Z_het,
+      y_train = y_het,
+      propensity_train = pi_het,
+      observation_weights = obs_w_equiv,
+      num_gfr = 0,
+      num_burnin = 0,
+      num_mcmc = 1,
+      general_params = list(
+        standardize = FALSE,
+        sample_sigma2_global = FALSE,
+        sigma2_global_init = 1.0,
+        propensity_covariate = "none",
+        adaptive_coding = spec$adaptive_coding,
+        random_seed = init_seed
+      ),
+      prognostic_forest_params = list(
+        num_trees = 1,
+        alpha = 0.0,
+        sample_sigma2_leaf = FALSE,
+        sigma2_leaf_init = 0.5
+      ),
+      treatment_effect_forest_params = list(
+        num_trees = 1,
+        alpha = 0.0,
+        sample_sigma2_leaf = FALSE,
+        sample_intercept = spec$sample_intercept,
+        sigma2_leaf_init = 0.5
+      )
+    )
+    base_obs$forests_mu$set_root_leaves(0, 0.0)
+    base_obs$forests_tau$set_root_leaves(0, spec$tau_root)
+    if (spec$sample_intercept) {
+      base_obs$tau_0_samples[1] <- 0.0
+    }
+    if (spec$adaptive_coding) {
+      base_obs$b_0_samples[1] <- -0.5
+      base_obs$b_1_samples[1] <- 0.5
+    }
+
+    js_var <- saveBCFModelToJsonString(base_var)
+    js_obs <- saveBCFModelToJsonString(base_obs)
+
+    set.seed(step_seed)
+    step_var <- suppressWarnings(bcf(
+      X_train = X_het,
+      Z_train = Z_het,
+      y_train = y_het,
+      propensity_train = pi_het,
+      num_gfr = 0,
+      num_burnin = 0,
+      num_mcmc = 1,
+      previous_model_json = js_var,
+      previous_model_warmstart_sample_num = 1,
+      general_params = list(
+        standardize = FALSE,
+        sigma2_global_init = 1.0,
+        propensity_covariate = "none",
+        adaptive_coding = spec$adaptive_coding,
+        random_seed = step_seed
+      ),
+      prognostic_forest_params = list(
+        num_trees = 1,
+        min_samples_leaf = 2,
+        sample_sigma2_leaf = FALSE,
+        sigma2_leaf_init = 0.5
+      ),
+      treatment_effect_forest_params = list(
+        num_trees = 1,
+        min_samples_leaf = 2,
+        sample_sigma2_leaf = FALSE,
+        sample_intercept = spec$sample_intercept,
+        sigma2_leaf_init = 0.5
+      ),
+      variance_forest_params = list(num_trees = 1, min_samples_leaf = 2)
+    ))
+
+    set.seed(step_seed)
+    step_obs <- suppressWarnings(bcf(
+      X_train = X_het,
+      Z_train = Z_het,
+      y_train = y_het,
+      propensity_train = pi_het,
+      observation_weights = obs_w_equiv,
+      num_gfr = 0,
+      num_burnin = 0,
+      num_mcmc = 1,
+      previous_model_json = js_obs,
+      previous_model_warmstart_sample_num = 1,
+      general_params = list(
+        standardize = FALSE,
+        sample_sigma2_global = FALSE,
+        sigma2_global_init = 1.0,
+        propensity_covariate = "none",
+        adaptive_coding = spec$adaptive_coding,
+        random_seed = step_seed
+      ),
+      prognostic_forest_params = list(
+        num_trees = 1,
+        min_samples_leaf = 2,
+        sample_sigma2_leaf = FALSE,
+        sigma2_leaf_init = 0.5
+      ),
+      treatment_effect_forest_params = list(
+        num_trees = 1,
+        min_samples_leaf = 2,
+        sample_sigma2_leaf = FALSE,
+        sample_intercept = spec$sample_intercept,
+        sigma2_leaf_init = 0.5
+      )
+    ))
+
+    expect_equal(step_var$mu_hat_train, step_obs$mu_hat_train, tolerance = 1e-12)
+    expect_equal(step_var$tau_hat_train, step_obs$tau_hat_train, tolerance = 1e-12)
+    if (spec$sample_intercept) {
+      expect_equal(step_var$tau_0_samples, step_obs$tau_0_samples, tolerance = 1e-12)
+    }
+    if (spec$adaptive_coding) {
+      expect_equal(step_var$b_0_samples, step_obs$b_0_samples, tolerance = 1e-12)
+      expect_equal(step_var$b_1_samples, step_obs$b_1_samples, tolerance = 1e-12)
+    }
   }
 })
 
 test_that("BCF previous_model_json ignores default num_gfr and updates tau leaf scale in GFR", {
   skip_on_cran()
 
-  n <- 120
+  n <- 40
   idx <- seq_len(n)
   X <- cbind(sin(idx), cos(idx), idx / n)
   Z <- as.numeric(idx %% 2 == 0)
   pi_vec <- rep(0.5, n)
-  f <- 2.0 * X[, 3] + 1.5 * Z
+  f <- 2.0 * X[, 3] + 4.0 * (X[, 3] - 0.5) * Z
   y <- f + 0.1 * sin(11 * idx)
 
   prev <- bcf(
@@ -1290,80 +1503,126 @@ test_that("BCF previous_model_json ignores default num_gfr and updates tau leaf 
     y_train = y,
     propensity_train = pi_vec,
     num_gfr = 0,
-    num_burnin = 25,
-    num_mcmc = 15,
-    general_params = list(random_seed = 1, propensity_covariate = "none"),
-    prognostic_forest_params = list(num_trees = 10),
-    treatment_effect_forest_params = list(num_trees = 5, sample_sigma2_leaf = TRUE)
+    num_burnin = 5,
+    num_mcmc = 3,
+    general_params = list(propensity_covariate = "none"),
+    prognostic_forest_params = list(num_trees = 5, min_samples_leaf = 2),
+    treatment_effect_forest_params = list(
+      num_trees = 5,
+      min_samples_leaf = 2,
+      sample_sigma2_leaf = TRUE
+    )
   )
   js <- saveBCFModelToJsonString(prev)
 
+  set.seed(NULL)
+  pair_seed <- sample.int(1000000L, 1L)
+
+  set.seed(pair_seed)
   fresh <- bcf(
     X_train = X,
     Z_train = Z,
     y_train = y,
     propensity_train = pi_vec,
-    num_mcmc = 10,
-    general_params = list(random_seed = 2, propensity_covariate = "none"),
-    prognostic_forest_params = list(num_trees = 10),
-    treatment_effect_forest_params = list(num_trees = 5)
+    num_mcmc = 3,
+    general_params = list(random_seed = pair_seed, propensity_covariate = "none"),
+    prognostic_forest_params = list(num_trees = 5, min_samples_leaf = 2),
+    treatment_effect_forest_params = list(num_trees = 5, min_samples_leaf = 2)
   )
 
+  set.seed(pair_seed)
+  continued_1 <- suppressWarnings(bcf(
+    X_train = X,
+    Z_train = Z,
+    y_train = y,
+    propensity_train = pi_vec,
+    num_mcmc = 3,
+    previous_model_json = js,
+    previous_model_warmstart_sample_num = 3,
+    general_params = list(
+      random_seed = pair_seed,
+      propensity_covariate = "none",
+      num_chains = 1
+    ),
+    prognostic_forest_params = list(num_trees = 5, min_samples_leaf = 2),
+    treatment_effect_forest_params = list(
+      num_trees = 5,
+      min_samples_leaf = 2,
+      sample_sigma2_leaf = TRUE
+    )
+  ))
+
+  set.seed(pair_seed)
   expect_warning(
     continued <- bcf(
       X_train = X,
       Z_train = Z,
       y_train = y,
       propensity_train = pi_vec,
-      num_mcmc = 10,
+      num_mcmc = 3,
       previous_model_json = js,
-      previous_model_warmstart_sample_num = 15,
+      previous_model_warmstart_sample_num = 3,
       general_params = list(
-        random_seed = 2,
+        random_seed = pair_seed,
         propensity_covariate = "none",
         num_chains = 6
       ),
-      prognostic_forest_params = list(num_trees = 10),
-      treatment_effect_forest_params = list(num_trees = 5, sample_sigma2_leaf = TRUE)
+      prognostic_forest_params = list(num_trees = 5, min_samples_leaf = 2),
+      treatment_effect_forest_params = list(
+        num_trees = 5,
+        min_samples_leaf = 2,
+        sample_sigma2_leaf = TRUE
+      )
     ),
     "num_gfr will be ignored"
   )
   expect_equal(continued$model_params$num_gfr, 0)
-  expect_equal(dim(continued$y_hat_train), c(n, 60))
-  expect_false(isTRUE(all.equal(continued$y_hat_train[, 1:10], fresh$y_hat_train)))
-  expect_lt(sqrt(mean((rowMeans(continued$y_hat_train) - f)^2)), 0.30)
+  expect_equal(dim(continued$y_hat_train), c(n, 18))
+  expect_false(isTRUE(all.equal(continued$y_hat_train[, 1:3], fresh$y_hat_train)))
+  expect_equal(continued$y_hat_train[, 1:3], continued_1$y_hat_train, tolerance = 1e-12)
 
-  # Verify GFR sample_sigma2_leaf_tau updates tau's config rather than mu's config:
-  # with sample_sigma2_leaf = FALSE on mu (fixed tiny 1e-10) and TRUE on tau, mu must stay near 0
-  m_gfr_tau <- bcf(
-    X_train = X,
-    Z_train = Z,
-    y_train = y,
-    propensity_train = pi_vec,
-    num_gfr = 5,
-    num_burnin = 0,
-    num_mcmc = 0,
-    general_params = list(
-      random_seed = 3,
-      propensity_covariate = "none",
-      keep_gfr = TRUE,
-      standardize = FALSE
-    ),
-    prognostic_forest_params = list(
-      num_trees = 5,
-      sample_sigma2_leaf = FALSE,
-      sigma2_leaf_init = 1e-12
-    ),
-    treatment_effect_forest_params = list(
-      num_trees = 5,
-      sample_sigma2_leaf = TRUE,
-      sigma2_leaf_init = 1e-12
+  # Verify GFR sample_sigma2_leaf_tau updates tau's config rather than mu's config (#461):
+  # comparing two 2-step GFR runs with identical sigma2_leaf_shape on tau (hence identical RNG
+  # consumption on step 1) but distinct sigma2_leaf_scale on tau, step-2 mu_hat matches to 1e-12
+  # (mu's config was not overwritten) while step-2 tau_hat diverges (tau's config was updated).
+  set.seed(NULL)
+  gfr_tau_seed <- sample.int(1000000L, 1L)
+  fit_gfr_tau <- function(b_leaf_tau) {
+    set.seed(gfr_tau_seed)
+    bcf(
+      X_train = X,
+      Z_train = Z,
+      y_train = y,
+      propensity_train = pi_vec,
+      num_gfr = 2,
+      num_burnin = 0,
+      num_mcmc = 0,
+      general_params = list(
+        random_seed = gfr_tau_seed,
+        propensity_covariate = "none",
+        keep_gfr = TRUE,
+        standardize = FALSE
+      ),
+      prognostic_forest_params = list(
+        num_trees = 5,
+        min_samples_leaf = 2,
+        sample_sigma2_leaf = FALSE,
+        sigma2_leaf_init = 0.2
+      ),
+      treatment_effect_forest_params = list(
+        num_trees = 5,
+        min_samples_leaf = 2,
+        sample_sigma2_leaf = TRUE,
+        sigma2_leaf_init = 0.2,
+        sigma2_leaf_shape = 2.0,
+        sigma2_leaf_scale = b_leaf_tau
+      )
     )
-  )
-  # Because tau's leaf scale updates upward after GFR iter 1 while mu's stays at 1e-12,
-  # tau adapts away from 0 by GFR iter 5 whereas mu remains pinned at its initial mean.
-  expect_lt(sd(m_gfr_tau$mu_hat_train[, 5]), 1e-4)
-  expect_gt(mean(abs(m_gfr_tau$tau_hat_train[, 5])), 0.2)
+  }
+  m_gfr_hi <- fit_gfr_tau(100.0)
+  m_gfr_lo <- fit_gfr_tau(1e-4)
+  expect_equal(m_gfr_hi$mu_hat_train[, 2], m_gfr_lo$mu_hat_train[, 2], tolerance = 1e-12)
+  expect_false(isTRUE(all.equal(m_gfr_hi$tau_hat_train[, 2], m_gfr_lo$tau_hat_train[, 2])))
 })
 
 test_that("BCF handles logical/1-level categorical columns and upfront test-set/constant-y checks", {
@@ -1484,33 +1743,103 @@ test_that("BCF probit includes tau_0 in latent draws and rejects cloglog link", 
     )
   }
 
-  # 2. bcf-probit-tau0 (#461): with tight tau(X) prior, tau_0 recovers the +1.4 probit effect
-  m_probit <- bcf(
-    X_train = X,
-    Z_train = Z,
-    y_train = y,
-    propensity_train = pi_vec,
-    num_gfr = 5,
-    num_burnin = 60,
-    num_mcmc = 60,
-    general_params = list(
-      random_seed = 1,
-      propensity_covariate = "none",
-      adaptive_coding = FALSE,
-      outcome_model = OutcomeModel(outcome = "binary", link = "probit")
-    ),
-    prognostic_forest_params = list(num_trees = 15),
-    treatment_effect_forest_params = list(
-      num_trees = 5,
-      sample_intercept = TRUE,
-      sample_sigma2_leaf = FALSE,
-      sigma2_leaf_init = 1e-6
-    )
+  # 2. bcf-probit-tau0 (#461): exact 1-step equivalence between two warm-start states
+  # that carry the same total CATE (c0 = 3.5) either in tau_0 (State A: tau(x)=0, tau_0=c0)
+  # or in the tau(x) root (State B: tau(x)=c0, tau_0=0). Iff Z * tau_0 is included in
+  # eta_pred, both states produce identical latent probit draws z and identical mu_hat
+  # draws (to 1e-12), while their 1-step conjugate tau_0 draws differ by exact
+  # c0 * n_treated / (n_treated + 1 / tau_0_prior_var) to 1e-12.
+  n_prob <- 40
+  X_prob <- matrix(runif(n_prob * 2, -1, 1), ncol = 2)
+  Z_prob <- rep(c(0, 1), length.out = n_prob)
+  pi_prob <- rep(0.5, n_prob)
+  y_prob <- as.numeric(0.3 * X_prob[, 1] + 1.2 * Z_prob > 0)
+  c0 <- 3.5
+  tau0_prior_var <- 2.0
+  n_treated <- sum(Z_prob)
+
+  set.seed(NULL)
+  probit_pair_seed <- sample.int(1000000L, 1L)
+
+  make_probit_state <- function(tau_root_val, tau0_val) {
+    m <- suppressWarnings(bcf(
+      X_train = X_prob,
+      Z_train = Z_prob,
+      y_train = y_prob,
+      propensity_train = pi_prob,
+      num_gfr = 0,
+      num_burnin = 0,
+      num_mcmc = 1,
+      general_params = list(
+        propensity_covariate = "none",
+        adaptive_coding = FALSE,
+        outcome_model = OutcomeModel(outcome = "binary", link = "probit")
+      ),
+      prognostic_forest_params = list(
+        num_trees = 5,
+        alpha = 0.0,
+        sample_sigma2_leaf = FALSE,
+        sigma2_leaf_init = 0.2
+      ),
+      treatment_effect_forest_params = list(
+        num_trees = 1,
+        alpha = 0.0,
+        sample_intercept = TRUE,
+        tau_0_prior_var = tau0_prior_var,
+        sample_sigma2_leaf = FALSE,
+        sigma2_leaf_init = 0.2
+      )
+    ))
+    m$forests_mu$set_root_leaves(0, 0.0)
+    m$forests_tau$set_root_leaves(0, tau_root_val)
+    m$tau_0_samples[1] <- tau0_val
+    saveBCFModelToJsonString(m)
+  }
+
+  run_probit_step <- function(prev_js) {
+    set.seed(probit_pair_seed)
+    suppressWarnings(bcf(
+      X_train = X_prob,
+      Z_train = Z_prob,
+      y_train = y_prob,
+      propensity_train = pi_prob,
+      num_gfr = 0,
+      num_burnin = 0,
+      num_mcmc = 1,
+      previous_model_json = prev_js,
+      previous_model_warmstart_sample_num = 1,
+      general_params = list(
+        random_seed = probit_pair_seed,
+        propensity_covariate = "none",
+        adaptive_coding = FALSE,
+        outcome_model = OutcomeModel(outcome = "binary", link = "probit")
+      ),
+      prognostic_forest_params = list(
+        num_trees = 5,
+        min_samples_leaf = 2,
+        sample_sigma2_leaf = FALSE,
+        sigma2_leaf_init = 0.2
+      ),
+      treatment_effect_forest_params = list(
+        num_trees = 1,
+        min_samples_leaf = 2,
+        sample_intercept = TRUE,
+        tau_0_prior_var = tau0_prior_var,
+        sample_sigma2_leaf = FALSE,
+        sigma2_leaf_init = 0.2
+      )
+    ))
+  }
+
+  step_a <- run_probit_step(make_probit_state(0.0, c0))
+  step_b <- run_probit_step(make_probit_state(c0, 0.0))
+  expect_equal(step_a$mu_hat_train, step_b$mu_hat_train, tolerance = 1e-12)
+  expected_tau0_shift <- c0 * n_treated / (n_treated + 1.0 / tau0_prior_var)
+  expect_equal(
+    as.numeric(step_a$tau_0_samples[1] - step_b$tau_0_samples[1]),
+    expected_tau0_shift,
+    tolerance = 1e-12
   )
-  expect_gt(mean(m_probit$tau_0_samples), 1.0)
-  expect_lt(mean(m_probit$tau_0_samples), 1.8)
-  expect_gt(mean(m_probit$tau_hat_train), 1.0)
-  expect_lt(mean(m_probit$tau_hat_train), 1.8)
 })
 
 test_that("BCF multi-chain keep_burnin and combined JSON adaptive coding work (#461)", {

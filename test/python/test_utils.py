@@ -41,13 +41,16 @@ class TestUtils:
         assert model.link == "cloglog"
 
         # Invalid initializations
-        with pytest.raises(ValueError):
-            _ = OutcomeModel(outcome="continuous", link="other")
-            _ = OutcomeModel(outcome="binary", link="other")
-            _ = OutcomeModel(outcome="ordinal", link="other")
-            _ = OutcomeModel(outcome="other", link="identity")
-            _ = OutcomeModel(outcome="other", link="probit")
-            _ = OutcomeModel(outcome="other", link="cloglog")
+        for bad_outcome, bad_link in (
+            ("continuous", "other"),
+            ("binary", "other"),
+            ("ordinal", "other"),
+            ("other", "identity"),
+            ("other", "probit"),
+            ("other", "cloglog"),
+        ):
+            with pytest.raises(ValueError):
+                _ = OutcomeModel(outcome=bad_outcome, link=bad_link)
 
     def test_check_array(self):
         # Test data
@@ -136,22 +139,28 @@ class TestUtils:
         np.testing.assert_array_equal(array_py1, _standardize_array_to_list(array_np2))
         np.testing.assert_array_equal(array_py2, _standardize_array_to_list(array_np3))
         np.testing.assert_array_equal(array_py2, _standardize_array_to_list(array_np4))
-        with pytest.raises(ValueError):
-            _ = _standardize_array_to_list(non_array_1)
-            _ = _standardize_array_to_list(non_array_2)
-            _ = _standardize_array_to_list(nonconforming_array_np1)
-            _ = _standardize_array_to_list(nonconforming_array_np2)
+        for bad_arr in (
+            non_array_1,
+            non_array_2,
+            nonconforming_array_np1,
+            nonconforming_array_np2,
+        ):
+            with pytest.raises(ValueError):
+                _ = _standardize_array_to_list(bad_arr)
 
         # Numpy standardization checks
         np.testing.assert_array_equal(array_np1, _standardize_array_to_np(array_py1))
         np.testing.assert_array_equal(array_np1, _standardize_array_to_np(array_np2))
         np.testing.assert_array_equal(array_np3, _standardize_array_to_np(array_py2))
         np.testing.assert_array_equal(array_np3, _standardize_array_to_np(array_np4))
-        with pytest.raises(ValueError):
-            _ = _standardize_array_to_np(non_array_1)
-            _ = _standardize_array_to_np(non_array_2)
-            _ = _standardize_array_to_np(nonconforming_array_np1)
-            _ = _standardize_array_to_np(nonconforming_array_np2)
+        for bad_arr in (
+            non_array_1,
+            non_array_2,
+            nonconforming_array_np1,
+            nonconforming_array_np2,
+        ):
+            with pytest.raises(ValueError):
+                _ = _standardize_array_to_np(bad_arr)
 
     def test_array_conversion(self):
         scalar_1 = 1.5
@@ -171,12 +180,17 @@ class TestUtils:
         array_square_3 = np.array([[2.5, 0.0, 0.0], [0.0, 2.9, 0.0], [0.0, 0.0, 5.6]])
         with pytest.raises(ValueError):
             _ = _expand_dims_1d(array_1d_1, 5)
+        with pytest.raises(ValueError):
             _ = _expand_dims_1d(array_1d_2, 4)
-            _ = _expand_dims_1d(array_1d_3, 3)
+        with pytest.raises(ValueError):
             _ = _expand_dims_2d(array_2d_1, 2, 4)
-            _ = _expand_dims_2d(array_2d_2, 3, 4)
+        with pytest.raises(ValueError):
+            _ = _expand_dims_2d(array_2d_2, 3, 5)
+        with pytest.raises(ValueError):
             _ = _expand_dims_2d_diag(array_square_1, 4)
+        with pytest.raises(ValueError):
             _ = _expand_dims_2d_diag(array_square_2, 3)
+        with pytest.raises(ValueError):
             _ = _expand_dims_2d_diag(array_square_3, 2)
 
         np.testing.assert_array_equal(
