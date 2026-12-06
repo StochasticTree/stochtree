@@ -1,4 +1,4 @@
-from typing import Union
+from typing import Optional, Union
 import numpy as np
 from stochtree_cpp import (
     RandomEffectsContainerCpp,
@@ -10,6 +10,43 @@ from stochtree_cpp import (
 
 from .data import Residual
 from .sampler import RNG
+
+
+_INT32_MIN = int(np.iinfo(np.int32).min)
+_INT32_MAX = int(np.iinfo(np.int32).max)
+
+
+def _validate_rfx_group_ids(
+    group_ids: np.ndarray,
+    name: str = "rfx_group_ids",
+    expected_len: Optional[int] = None,
+) -> np.ndarray:
+    if not isinstance(group_ids, np.ndarray):
+        raise ValueError(f"{name} must be a numpy array")
+    if not np.issubdtype(group_ids.dtype, np.integer):
+        raise ValueError(
+            f"{name} must be a numpy array of integer-valued group IDs"
+        )
+    if group_ids.ndim == 2 and group_ids.shape[1] == 1:
+        group_ids_1d = group_ids.reshape(-1)
+    elif group_ids.ndim == 1:
+        group_ids_1d = group_ids
+    else:
+        raise ValueError(
+            f"{name} must be a 1-dimensional numpy array"
+        )
+    if expected_len is not None and group_ids_1d.shape[0] != expected_len:
+        raise ValueError(
+            f"{name} must have the same length as the number of rows in the covariates ({expected_len})"
+        )
+    if group_ids_1d.size > 0:
+        min_val = int(group_ids_1d.min())
+        max_val = int(group_ids_1d.max())
+        if min_val < _INT32_MIN or max_val > _INT32_MAX:
+            raise ValueError(
+                f"{name} values must fit in a 32-bit signed integer [{_INT32_MIN}, {_INT32_MAX}]"
+            )
+    return np.ascontiguousarray(group_ids_1d, dtype=np.int32)
 
 
 class RandomEffectsDataset:
@@ -33,11 +70,7 @@ class RandomEffectsDataset:
         group_labels : np.array
             One-dimensional numpy array of group labels.
         """
-        group_labels_ = np.ascontiguousarray(np.squeeze(group_labels))
-        if group_labels_.ndim > 1:
-            raise ValueError(
-                "group_labels must be a one-dimensional numpy array of group indices"
-            )
+        group_labels_ = _validate_rfx_group_ids(group_labels, name="group_labels")
         n = group_labels_.shape[0]
         self.rfx_dataset_cpp.AddGroupLabels(group_labels_, n)
 
@@ -50,11 +83,7 @@ class RandomEffectsDataset:
         group_labels : np.array
             One-dimensional numpy array of group labels.
         """
-        group_labels_ = np.ascontiguousarray(np.squeeze(group_labels))
-        if group_labels_.ndim > 1:
-            raise ValueError(
-                "group_labels must be a one-dimensional numpy array of group indices"
-            )
+        group_labels_ = _validate_rfx_group_ids(group_labels, name="group_labels")
         n = group_labels_.shape[0]
         self.rfx_dataset_cpp.UpdateGroupLabels(group_labels_, n)
 
@@ -248,7 +277,8 @@ class RandomEffectsTracker:
     """
 
     def __init__(self, group_indices: np.ndarray) -> None:
-        self.rfx_tracker_cpp = RandomEffectsTrackerCpp(group_indices)
+        group_indices_ = _validate_rfx_group_ids(group_indices, name="group_indices")
+        self.rfx_tracker_cpp = RandomEffectsTrackerCpp(group_indices_)
 
     def reset(self, rfx_model, rfx_dataset, residual, rfx_container) -> None:
         """
@@ -379,14 +409,15 @@ class RandomEffectsContainer:
         result : np.ndarray
             Numpy array with as many rows as observations in `group_labels` and as many columns as samples in the container
         """
+        group_labels_ = _validate_rfx_group_ids(group_labels, name="group_labels")
         if hasattr(self, "rfx_group_ids") and not np.all(
-            np.isin(group_labels, self.rfx_group_ids)
+            np.isin(group_labels_, self.rfx_group_ids)
         ):
             raise ValueError(
                 "All random effect group labels must be present in the training group labels"
             )
         rfx_dataset = RandomEffectsDataset()
-        rfx_dataset.add_group_labels(group_labels)
+        rfx_dataset.add_group_labels(group_labels_)
         rfx_dataset.add_basis(basis)
         return self.rfx_container_cpp.Predict(
             rfx_dataset.rfx_dataset_cpp, self.rfx_label_mapper_cpp
@@ -436,13 +467,20 @@ class RandomEffectsContainer:
         int
             The position of `group_id` in the parameter sample arrays underlying the random effects container.
         """
+        if isinstance(group_id, bool) or not isinstance(group_id, (int, np.integer)):
+            raise ValueError("group_id must be an integer")
+        group_id_int = int(group_id)
+        if group_id_int < _INT32_MIN or group_id_int > _INT32_MAX:
+            raise ValueError(
+                f"group_id must fit in a 32-bit signed integer [{_INT32_MIN}, {_INT32_MAX}]"
+            )
         if hasattr(self, "rfx_group_ids") and not np.isin(
-            group_id, self.rfx_group_ids
+            group_id_int, self.rfx_group_ids
         ):
             raise ValueError(
                 "All random effect group labels must be present in the training group labels"
             )
-        return self.rfx_label_mapper_cpp.MapGroupIdToArrayIndex(group_id)
+        return self.rfx_label_mapper_cpp.MapGroupIdToArrayIndex(group_id_int)
 
     def map_group_ids_to_array_indices(self, group_ids: np.ndarray) -> np.ndarray:
         """
@@ -458,13 +496,14 @@ class RandomEffectsContainer:
         np.ndarray
             Numpy array of the position of `group_id` in the parameter sample arrays underlying the random effects container.
         """
+        group_ids_ = _validate_rfx_group_ids(group_ids, name="group_ids")
         if hasattr(self, "rfx_group_ids") and not np.all(
-            np.isin(group_ids, self.rfx_group_ids)
+            np.isin(group_ids_, self.rfx_group_ids)
         ):
             raise ValueError(
                 "All random effect group labels must be present in the training group labels"
             )
-        return self.rfx_label_mapper_cpp.MapMultipleGroupIdsToArrayIndices(group_ids)
+        return self.rfx_label_mapper_cpp.MapMultipleGroupIdsToArrayIndices(group_ids_)
 
     def __str__(self) -> str:
         """
@@ -664,6 +703,10 @@ class RandomEffectsModel:
         if covariance_.shape[1] != self.num_components:
             raise ValueError(
                 "covariance must be a 2d numpy array with as many rows and columns as bases in the random effects model"
+            )
+        if not np.array_equal(covariance_, np.diag(np.diag(covariance_))):
+            raise ValueError(
+                "group_parameter_prior_cov must be a diagonal matrix with no NaN values"
             )
         self.rfx_model_cpp.SetGroupParameterCovariance(covariance_)
 

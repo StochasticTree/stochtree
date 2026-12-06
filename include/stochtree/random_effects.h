@@ -210,6 +210,7 @@ class MultivariateRegressionRandomEffectsModel {
     Eigen::MatrixXd X = dataset.GetBasis();
     std::vector<int32_t> group_labels = dataset.GetGroupLabels();
     CHECK_EQ(X.rows(), group_labels.size());
+    CHECK_EQ(X.cols(), num_components_);
     int n = X.rows();
     CHECK_EQ(n, output.size());
     Eigen::MatrixXd alpha_diag = working_parameter_.asDiagonal().toDenseMatrix();
@@ -236,6 +237,7 @@ class MultivariateRegressionRandomEffectsModel {
     Eigen::MatrixXd X = dataset.GetBasis();
     std::vector<int32_t> group_labels = dataset.GetGroupLabels();
     CHECK_EQ(X.rows(), group_labels.size());
+    CHECK_EQ(X.cols(), num_components_);
     int n = X.rows();
     double new_pred;
     double new_resid;

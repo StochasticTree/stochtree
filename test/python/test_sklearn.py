@@ -63,6 +63,45 @@ class TestSklearnRegressor:
         preds_reload = est_reload.predict(X)
         np.testing.assert_allclose(preds, preds_reload)
 
+    def test_rfx_group_ids(self, regression_test_data):
+        X, y = regression_test_data
+        n = X.shape[0]
+        group_ids = np.repeat(np.arange(4, dtype=int), n // 4)
+        rfx_basis = np.column_stack([np.ones(n), X[:, 1]])
+
+        est_int = StochTreeBARTRegressor(
+            num_gfr=2,
+            num_burnin=0,
+            num_mcmc=5,
+            general_params={"random_seed": 11},
+            rfx_params={"model_spec": "intercept_only"},
+        )
+        est_int.fit(X, y, rfx_group_ids=group_ids)
+        assert est_int.rfx_group_ids_.shape == (n,)
+        preds_1d = est_int.predict(X, rfx_group_ids=group_ids)
+        preds_2d = est_int.predict(X, rfx_group_ids=group_ids.reshape(-1, 1))
+        assert preds_1d.shape == (n,)
+        np.testing.assert_allclose(preds_1d, preds_2d)
+        r2 = est_int.score(X, y, rfx_group_ids=group_ids)
+        assert np.isfinite(r2)
+
+        est_custom = StochTreeBARTRegressor(
+            num_gfr=2,
+            num_burnin=0,
+            num_mcmc=5,
+            general_params={"random_seed": 11},
+            rfx_params={"model_spec": "custom"},
+        )
+        est_custom.fit(X, y, rfx_group_ids=group_ids, rfx_basis=rfx_basis)
+        preds_custom = est_custom.predict(
+            X, rfx_group_ids=group_ids, rfx_basis=rfx_basis
+        )
+        est_reload = pickle.loads(pickle.dumps(est_custom))
+        np.testing.assert_allclose(
+            preds_custom,
+            est_reload.predict(X, rfx_group_ids=group_ids, rfx_basis=rfx_basis),
+        )
+
 
 class TestSklearnClassifier:
     def test_fit_predict(self, binary_classification_test_data, multiclass_classification_test_data):
@@ -95,3 +134,44 @@ class TestSklearnClassifier:
         est_reload = pickle.loads(buffer)
         preds_reload = est_reload.predict(X)
         np.testing.assert_allclose(preds, preds_reload)
+
+    def test_rfx_group_ids(self, binary_classification_test_data):
+        X, y = binary_classification_test_data
+        n = X.shape[0]
+        group_ids = np.repeat(np.arange(4, dtype=int), n // 4)
+        rfx_basis = np.column_stack([np.ones(n), X[:, 1]])
+
+        clf = StochTreeBARTBinaryClassifier(
+            num_gfr=2,
+            num_burnin=0,
+            num_mcmc=5,
+            general_params={"random_seed": 13},
+            rfx_params={"model_spec": "intercept_only"},
+        )
+        clf.fit(X, y, rfx_group_ids=group_ids)
+        assert clf.rfx_group_ids_.shape == (n,)
+        dec = clf.decision_function(X, rfx_group_ids=group_ids)
+        probs = clf.predict_proba(X, rfx_group_ids=group_ids)
+        preds = clf.predict(X, rfx_group_ids=group_ids)
+        acc = clf.score(X, y, rfx_group_ids=group_ids)
+        assert dec.shape == (n,)
+        assert probs.shape == (n, 2)
+        assert preds.shape == (n,)
+        assert 0.0 <= acc <= 1.0
+
+        clf_custom = StochTreeBARTBinaryClassifier(
+            num_gfr=2,
+            num_burnin=0,
+            num_mcmc=5,
+            general_params={"random_seed": 13},
+            rfx_params={"model_spec": "custom"},
+        )
+        clf_custom.fit(X, y, rfx_group_ids=group_ids, rfx_basis=rfx_basis)
+        probs_custom = clf_custom.predict_proba(
+            X, rfx_group_ids=group_ids, rfx_basis=rfx_basis
+        )
+        clf_reload = pickle.loads(pickle.dumps(clf_custom))
+        np.testing.assert_allclose(
+            probs_custom,
+            clf_reload.predict_proba(X, rfx_group_ids=group_ids, rfx_basis=rfx_basis),
+        )

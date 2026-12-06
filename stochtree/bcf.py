@@ -19,6 +19,7 @@ from .random_effects import (
     RandomEffectsDataset,
     RandomEffectsModel,
     RandomEffectsTracker,
+    _validate_rfx_group_ids,
 )
 from .sampler import RNG, ForestSampler, GlobalVarianceModel, LeafVarianceModel
 from .serialization import JSONSerializer
@@ -279,11 +280,11 @@ class BCFModel:
 
         **random_effects_params keys**
 
-        - **model_spec** (*str*): Specification of the random effects model. Options are ``"custom"``, ``"intercept_only"``, and ``"intercept_plus_treatment"``. If ``"custom"``, a user-provided basis must be passed through ``rfx_basis_train``. If ``"intercept_only"`` or ``"intercept_plus_treatment"``, a basis is dispatched internally and ``rfx_basis_train`` / ``rfx_basis_test`` are ignored. Default: ``"custom"``.
-        - **working_parameter_prior_mean**: Prior mean for the random effects "working parameter". Default: ``None``. Must be a 1D numpy array matching the number of random effects bases, or a scalar expanded to a vector.
-        - **group_parameter_prior_mean**: Prior mean for the random effects "group parameters". Default: ``None``. Must be a 1D numpy array matching the number of random effects bases, or a scalar expanded to a vector.
+        - **model_spec** (*str*): Specification of the random effects model. Options are ``"custom"``, ``"intercept_only"``, and ``"intercept_plus_treatment"``. If ``"custom"``, a user-provided basis must be passed through ``rfx_basis_train``. If ``"intercept_only"`` or ``"intercept_plus_treatment"``, a basis is dispatched internally at sampling and prediction time and ``rfx_basis_train`` / ``rfx_basis_test`` (if provided) are ignored. Default: ``"custom"``.
+        - **working_parameter_prior_mean**: Starting value for the random effects "working parameter" in the sampler (its prior mean is zero). Default: ``None`` (initialized at zero). Must be a 1D numpy array matching the number of random effects bases, or a scalar expanded to a vector.
+        - **group_parameter_prior_mean**: Deprecated and ignored; the random effects "group parameters" have a zero-mean prior and are initialized at zero. Default: ``None``.
         - **working_parameter_prior_cov**: Prior covariance matrix for the random effects "working parameter". Default: ``None``. Must be a square numpy matrix matching the number of random effects bases, or a scalar expanded to a diagonal matrix.
-        - **group_parameter_prior_cov**: Prior covariance matrix for the random effects "group parameters". Default: ``None``. Must be a square numpy matrix matching the number of random effects bases, or a scalar expanded to a diagonal matrix.
+        - **group_parameter_prior_cov**: Starting value for the diagonal covariance matrix of the random effects "group parameters" (whose diagonal entries are sampled under independent inverse-gamma priors controlled by ``variance_prior_shape`` and ``variance_prior_scale``). Default: ``None`` (initialized to the identity matrix). Must be a diagonal square numpy matrix matching the number of random effects bases, or a scalar expanded to a diagonal matrix.
         - **variance_prior_shape** (*float*): Shape parameter for the inverse-gamma prior on the variance of the random effects "group parameter". Default: ``1``.
         - **variance_prior_scale** (*float*): Scale parameter for the inverse-gamma prior on the variance of the random effects "group parameter". Default: ``1``.
         """
@@ -707,23 +708,17 @@ class BCFModel:
             if not isinstance(propensity_test, np.ndarray):
                 raise ValueError("propensity_test must be a numpy array")
         if rfx_group_ids_train is not None:
-            if not isinstance(rfx_group_ids_train, np.ndarray):
-                raise ValueError("rfx_group_ids_train must be a numpy array")
-            if not np.issubdtype(rfx_group_ids_train.dtype, np.integer):
-                raise ValueError(
-                    "rfx_group_ids_train must be a numpy array of integer-valued group IDs"
-                )
-        if rfx_basis_train is not None:
+            rfx_group_ids_train = _validate_rfx_group_ids(
+                rfx_group_ids_train, name="rfx_group_ids_train"
+            )
+        if rfx_basis_train is not None and self.rfx_model_spec == "custom":
             if not isinstance(rfx_basis_train, np.ndarray):
                 raise ValueError("rfx_basis_train must be a numpy array")
         if rfx_group_ids_test is not None:
-            if not isinstance(rfx_group_ids_test, np.ndarray):
-                raise ValueError("rfx_group_ids_test must be a numpy array")
-            if not np.issubdtype(rfx_group_ids_test.dtype, np.integer):
-                raise ValueError(
-                    "rfx_group_ids_test must be a numpy array of integer-valued group IDs"
-                )
-        if rfx_basis_test is not None:
+            rfx_group_ids_test = _validate_rfx_group_ids(
+                rfx_group_ids_test, name="rfx_group_ids_test"
+            )
+        if rfx_basis_test is not None and self.rfx_model_spec == "custom":
             if not isinstance(rfx_basis_test, np.ndarray):
                 raise ValueError("rfx_basis_test must be a numpy array")
 
@@ -764,15 +759,19 @@ class BCFModel:
             if not np.issubdtype(propensity_test.dtype, np.float64):
                 propensity_test = propensity_test.astype(np.float64)
         if rfx_group_ids_train is not None:
-            if rfx_group_ids_train.ndim != 1:
-                rfx_group_ids_train = np.squeeze(rfx_group_ids_train)
-        if rfx_group_ids_test is not None:
-            if rfx_group_ids_test.ndim != 1:
-                rfx_group_ids_test = np.squeeze(rfx_group_ids_test)
-        if rfx_basis_train is not None:
+            if rfx_group_ids_train.shape[0] != X_train.shape[0]:
+                raise ValueError(
+                    "X_train and rfx_group_ids_train must have the same number of observations"
+                )
+        if rfx_group_ids_test is not None and X_test is not None:
+            if rfx_group_ids_test.shape[0] != X_test.shape[0]:
+                raise ValueError(
+                    "X_test and rfx_group_ids_test must have the same number of observations"
+                )
+        if rfx_basis_train is not None and self.rfx_model_spec == "custom":
             if rfx_basis_train.ndim == 1:
                 rfx_basis_train = np.expand_dims(rfx_basis_train, 1)
-        if rfx_basis_test is not None:
+        if rfx_basis_test is not None and self.rfx_model_spec == "custom":
             if rfx_basis_test.ndim == 1:
                 rfx_basis_test = np.expand_dims(rfx_basis_test, 1)
 
@@ -1351,7 +1350,11 @@ class BCFModel:
                         "Random effects `intercept_plus_treatment` specification is not currently implemented for multivariate treatments. This model will be fit under the `intercept_only` specification instead. Please provide a custom `rfx_basis_train` if you wish to have random slopes on multivariate treatment variables."
                     )
                     self.rfx_model_spec = "intercept_only"
-            if rfx_basis_train is None:
+            if self.rfx_model_spec != "custom":
+                if rfx_basis_train is not None:
+                    warnings.warn(
+                        f"rfx_basis_train is ignored when rfx_model_spec = '{self.rfx_model_spec}'"
+                    )
                 if self.rfx_model_spec == "intercept_only":
                     rfx_basis_train = np.ones((rfx_group_ids_train.shape[0], 1))
                 else:
@@ -1374,13 +1377,19 @@ class BCFModel:
                         "rfx_basis_test must be provided when rfx_model_spec = 'custom' and a test set is provided"
                     )
             elif self.rfx_model_spec == "intercept_only":
-                if rfx_basis_test is None:
-                    rfx_basis_test = np.ones((rfx_group_ids_test.shape[0], 1))
-            elif self.rfx_model_spec == "intercept_plus_treatment":
-                if rfx_basis_test is None:
-                    rfx_basis_test = np.concatenate(
-                        (np.ones((rfx_group_ids_test.shape[0], 1)), Z_test), axis=1
+                if rfx_basis_test is not None:
+                    warnings.warn(
+                        "rfx_basis_test is ignored when rfx_model_spec = 'intercept_only'"
                     )
+                rfx_basis_test = np.ones((rfx_group_ids_test.shape[0], 1))
+            elif self.rfx_model_spec == "intercept_plus_treatment":
+                if rfx_basis_test is not None:
+                    warnings.warn(
+                        "rfx_basis_test is ignored when rfx_model_spec = 'intercept_plus_treatment'"
+                    )
+                rfx_basis_test = np.concatenate(
+                    (np.ones((rfx_group_ids_test.shape[0], 1)), Z_test), axis=1
+                )
 
         # Preliminary runtime checks for probit link
         if link_is_probit:
@@ -1602,12 +1611,13 @@ class BCFModel:
                     rfx_working_parameter_prior_mean, num_rfx_components
                 )
 
-            if rfx_group_parameter_prior_mean is None:
-                xi_init = np.tile(np.expand_dims(alpha_init, 1), (1, num_rfx_groups))
-            else:
-                xi_init = _expand_dims_2d(
-                    rfx_group_parameter_prior_mean, num_rfx_components, num_rfx_groups
+            if rfx_group_parameter_prior_mean is not None:
+                warnings.warn(
+                    "`group_parameter_prior_mean` is deprecated and has no effect; "
+                    "group parameters are initialized at zero under a zero-mean prior.",
+                    DeprecationWarning,
                 )
+            xi_init = np.zeros((num_rfx_components, num_rfx_groups), dtype=float)
 
             if rfx_working_parameter_prior_cov is None:
                 sigma_alpha_init = np.identity(num_rfx_components)
@@ -1622,6 +1632,10 @@ class BCFModel:
                 sigma_xi_init = _expand_dims_2d_diag(
                     rfx_group_parameter_prior_cov, num_rfx_components
                 )
+                if not np.array_equal(sigma_xi_init, np.diag(np.diag(sigma_xi_init))):
+                    raise ValueError(
+                        "group_parameter_prior_cov must be a diagonal matrix with no NaN values"
+                    )
 
             sigma_xi_shape = rfx_variance_prior_shape
             sigma_xi_scale = rfx_variance_prior_scale
@@ -3147,7 +3161,7 @@ class BCFModel:
         rfx_group_ids : np.array, optional
             Optional group labels used for an additive random effects model.
         rfx_basis : np.array, optional
-            Optional basis for "random-slope" regression in an additive random effects model. Not necessary if `rfx_model_spec` is "intercept_only" or "intercept_plus_treatment", but if rfx_basis is provided, it will supercede the basis implied by `rfx_model_spec`.
+            Optional basis for "random-slope" regression in an additive random effects model. Required when ``rfx_model_spec`` is ``"custom"``; ignored if ``rfx_model_spec`` is ``"intercept_only"`` or ``"intercept_plus_treatment"``.
         type : str, optional
             Type of prediction to return. Options are "mean", which averages the predictions from every draw of a BART model, and "posterior", which returns the entire matrix of posterior predictions. Default: "posterior".
         terms : str, optional
@@ -3422,13 +3436,19 @@ class BCFModel:
                         "A user-provided basis (`rfx_basis`) must be provided when the model was sampled with a random effects model spec set to 'custom'"
                     )
             elif self.rfx_model_spec == "intercept_only":
-                if rfx_basis is None:
-                    rfx_basis = np.ones(shape=(X.shape[0], 1))
-            elif self.rfx_model_spec == "intercept_plus_treatment":
-                if rfx_basis is None:
-                    rfx_basis = np.concatenate(
-                        (np.ones(shape=(X.shape[0], 1)), Z), axis=1
+                if rfx_basis is not None:
+                    warnings.warn(
+                        "rfx_basis is ignored when rfx_model_spec = 'intercept_only'"
                     )
+                rfx_basis = np.ones(shape=(X.shape[0], 1))
+            elif self.rfx_model_spec == "intercept_plus_treatment":
+                if rfx_basis is not None:
+                    warnings.warn(
+                        "rfx_basis is ignored when rfx_model_spec = 'intercept_plus_treatment'"
+                    )
+                rfx_basis = np.concatenate(
+                    (np.ones(shape=(X.shape[0], 1)), Z), axis=1
+                )
 
             if rfx_basis.ndim == 1:
                 rfx_basis = np.expand_dims(rfx_basis, 1)
@@ -3441,6 +3461,9 @@ class BCFModel:
 
         # Convert rfx_group_ids to their corresponding array position indices in the random effects parameter sample arrays
         if has_rfx and rfx_group_ids is not None:
+            rfx_group_ids = _validate_rfx_group_ids(
+                rfx_group_ids, name="rfx_group_ids", expected_len=X.shape[0]
+            )
             if not np.all(np.isin(rfx_group_ids, self.rfx_container.rfx_group_ids)):
                 raise ValueError(
                     "All random effect group labels provided in rfx_group_ids must be present in rfx_group_ids_train"
@@ -3877,18 +3900,14 @@ class BCFModel:
                 raise ValueError(
                     "'rfx_group_ids' must be provided in order to compute the requested intervals"
                 )
-            if not isinstance(rfx_group_ids, np.ndarray):
-                raise ValueError("'rfx_group_ids' must be a numpy array")
-            if rfx_group_ids.shape[0] != X.shape[0]:
-                raise ValueError(
-                    "'rfx_group_ids' must have the same length as the number of rows in 'X'"
-                )
+            rfx_group_ids = _validate_rfx_group_ids(
+                rfx_group_ids, name="rfx_group_ids", expected_len=X.shape[0]
+            )
             if self.rfx_model_spec == "custom":
                 if rfx_basis is None:
                     raise ValueError(
                         "A user-provided basis (`rfx_basis`) must be provided when the model was sampled with a random effects model spec set to 'custom'"
                     )
-            if rfx_basis is not None:
                 if not isinstance(rfx_basis, np.ndarray):
                     raise ValueError("'rfx_basis' must be a numpy array")
                 if rfx_basis.shape[0] != X.shape[0]:
@@ -4009,18 +4028,14 @@ class BCFModel:
                 raise ValueError(
                     "'rfx_group_ids' must be provided in order to compute the requested intervals"
                 )
-            if not isinstance(rfx_group_ids, np.ndarray):
-                raise ValueError("'rfx_group_ids' must be a numpy array")
-            if rfx_group_ids.shape[0] != X.shape[0]:
-                raise ValueError(
-                    "'rfx_group_ids' must have the same length as the number of rows in 'X'"
-                )
+            rfx_group_ids = _validate_rfx_group_ids(
+                rfx_group_ids, name="rfx_group_ids", expected_len=X.shape[0]
+            )
             if self.rfx_model_spec == "custom":
                 if rfx_basis is None:
                     raise ValueError(
                         "A user-provided basis (`rfx_basis`) must be provided when the model was sampled with a random effects model spec set to 'custom'"
                     )
-            if rfx_basis is not None:
                 if not isinstance(rfx_basis, np.ndarray):
                     raise ValueError("'rfx_basis' must be a numpy array")
                 if rfx_basis.shape[0] != X.shape[0]:

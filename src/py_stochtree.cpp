@@ -11,7 +11,9 @@
 #include <stochtree/tree_sampler.h>
 #include <stochtree/ordinal_sampler.h>
 #include <stochtree/variance_model.h>
+#include <cstdint>
 #include <functional>
+#include <limits>
 #include <memory>
 #include <string>
 
@@ -1402,6 +1404,42 @@ class OrdinalSamplerCpp {
   std::unique_ptr<StochTree::OrdinalSampler> ordinal_sampler_;
 };
 
+static std::vector<int32_t> ExtractInt32GroupLabels(py::array group_labels, const char* arg_name) {
+  if (group_labels.ndim() != 1) {
+    throw py::value_error(std::string(arg_name) + " must be a 1-dimensional integer numpy array");
+  }
+  py::dtype dt = group_labels.dtype();
+  char kind = dt.kind();
+  if (kind != 'i' && kind != 'u') {
+    throw py::value_error(std::string(arg_name) + " must have an integer dtype");
+  }
+  py::ssize_t n = group_labels.shape(0);
+  std::vector<int32_t> out(n);
+  if (kind == 'i') {
+    py::array_t<int64_t, py::array::c_style | py::array::forcecast> arr(group_labels);
+    auto acc = arr.unchecked<1>();
+    for (py::ssize_t i = 0; i < n; i++) {
+      int64_t val = acc(i);
+      if (val < static_cast<int64_t>(std::numeric_limits<int32_t>::min()) ||
+          val > static_cast<int64_t>(std::numeric_limits<int32_t>::max())) {
+        throw py::value_error(std::string(arg_name) + " values must fit in a 32-bit signed integer [-2147483648, 2147483647]");
+      }
+      out[i] = static_cast<int32_t>(val);
+    }
+  } else {
+    py::array_t<uint64_t, py::array::c_style | py::array::forcecast> arr(group_labels);
+    auto acc = arr.unchecked<1>();
+    for (py::ssize_t i = 0; i < n; i++) {
+      uint64_t val = acc(i);
+      if (val > static_cast<uint64_t>(std::numeric_limits<int32_t>::max())) {
+        throw py::value_error(std::string(arg_name) + " values must fit in a 32-bit signed integer [-2147483648, 2147483647]");
+      }
+      out[i] = static_cast<int32_t>(val);
+    }
+  }
+  return out;
+}
+
 class RandomEffectsDatasetCpp {
  public:
  RandomEffectsDatasetCpp() {
@@ -1417,11 +1455,10 @@ class RandomEffectsDatasetCpp {
   int NumBases() {
     return rfx_dataset_->NumBases();
   }
-  void AddGroupLabels(py::array_t<int, py::array::c_style | py::array::forcecast> group_labels, data_size_t num_row) {
-    std::vector<int> group_labels_vec(num_row);
-    auto accessor = group_labels.unchecked<1>();
-    for (py::ssize_t i = 0; i < num_row; i++) {
-      group_labels_vec[i] = accessor(i);
+  void AddGroupLabels(py::array group_labels, data_size_t num_row) {
+    std::vector<int32_t> group_labels_vec = ExtractInt32GroupLabels(group_labels, "group_labels");
+    if (static_cast<data_size_t>(group_labels_vec.size()) != num_row) {
+      throw py::value_error("group_labels length must match num_row");
     }
     rfx_dataset_->AddGroupLabels(group_labels_vec);
   }
@@ -1451,11 +1488,10 @@ class RandomEffectsDatasetCpp {
     double* weight_data_ptr = const_cast<double*>(weights.data());
     rfx_dataset_->UpdateVarWeights(weight_data_ptr, num_row, exponentiate);
   }
-  void UpdateGroupLabels(py::array_t<int, py::array::c_style | py::array::forcecast> group_labels, data_size_t num_row) {
-    std::vector<int> group_labels_vec(num_row);
-    auto accessor = group_labels.unchecked<1>();
-    for (py::ssize_t i = 0; i < num_row; i++) {
-      group_labels_vec[i] = accessor(i);
+  void UpdateGroupLabels(py::array group_labels, data_size_t num_row) {
+    std::vector<int32_t> group_labels_vec = ExtractInt32GroupLabels(group_labels, "group_labels");
+    if (static_cast<data_size_t>(group_labels_vec.size()) != num_row) {
+      throw py::value_error("group_labels length must match num_row");
     }
     rfx_dataset_->UpdateGroupLabels(group_labels_vec, num_row);
   }
@@ -1607,12 +1643,8 @@ class RandomEffectsContainerCpp {
 
 class RandomEffectsTrackerCpp {
  public:
-  RandomEffectsTrackerCpp(py::array_t<int> group_labels) {
-    int vec_size = group_labels.size();
-    std::vector<int32_t> group_labels_vec(vec_size);
-    for (int i = 0; i < vec_size; i++) {
-      group_labels_vec[i] = group_labels.at(i);
-    }
+  RandomEffectsTrackerCpp(py::array group_labels) {
+    std::vector<int32_t> group_labels_vec = ExtractInt32GroupLabels(group_labels, "group_labels");
     rfx_tracker_ = std::make_unique<StochTree::RandomEffectsTracker>(group_labels_vec);
   }
   ~RandomEffectsTrackerCpp() {}
@@ -1665,12 +1697,13 @@ class RandomEffectsLabelMapperCpp {
   int MapGroupIdToArrayIndex(int original_label) {
     return rfx_label_mapper_->CategoryNumber(original_label);
   }
-  py::array_t<int> MapMultipleGroupIdsToArrayIndices(py::array_t<int> original_labels) {
-    int output_size = original_labels.size();
+  py::array_t<int> MapMultipleGroupIdsToArrayIndices(py::array original_labels) {
+    std::vector<int32_t> labels_vec = ExtractInt32GroupLabels(original_labels, "original_labels");
+    py::ssize_t output_size = static_cast<py::ssize_t>(labels_vec.size());
     auto result = py::array_t<int>(py::detail::any_container<py::ssize_t>({output_size}));
     auto accessor = result.mutable_unchecked<1>();
-    for (int i = 0; i < output_size; i++) {
-      accessor(i) = rfx_label_mapper_->CategoryNumber(original_labels.at(i));
+    for (py::ssize_t i = 0; i < output_size; i++) {
+      accessor(i) = rfx_label_mapper_->CategoryNumber(labels_vec[i]);
     }
     return result;
   }
