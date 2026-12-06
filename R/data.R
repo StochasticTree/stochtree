@@ -302,6 +302,9 @@ RandomEffectsDataset <- R6::R6Class(
     #' @param variance_weights (Optional) Vector of observation-specific variance weights
     #' @return A new `RandomEffectsDataset` object.
     initialize = function(group_labels, basis, variance_weights = NULL) {
+      if (any(is.na(group_labels))) {
+        stop("group_labels cannot contain any NA values")
+      }
       self$data_ptr <- create_rfx_dataset_cpp()
       rfx_dataset_add_group_labels_cpp(self$data_ptr, group_labels)
       rfx_dataset_add_basis_cpp(self$data_ptr, basis)

@@ -1149,4 +1149,71 @@ test_that("Random effects prior parameter validation and zero group initializati
   )
   expect_equal(bcf_depr$y_hat_train, bcf_base$y_hat_train)
   expect_equal(bcf_depr$tau_hat_train, bcf_base$tau_hat_train)
+
+  # NA and length-mismatched rfx_group_ids are rejected across high- and low-level R APIs
+  group_with_na <- group
+  group_with_na[3] <- NA_integer_
+  expect_error(
+    bart(
+      X_train = X,
+      y_train = y,
+      rfx_group_ids_train = group_with_na,
+      num_gfr = 0,
+      num_burnin = 0,
+      num_mcmc = 2,
+      random_effects_params = list(model_spec = "intercept_only")
+    ),
+    "cannot contain any NA"
+  )
+  expect_error(
+    bart(
+      X_train = X,
+      y_train = y,
+      rfx_group_ids_train = group[-1],
+      num_gfr = 0,
+      num_burnin = 0,
+      num_mcmc = 2,
+      random_effects_params = list(model_spec = "intercept_only")
+    ),
+    "same number of observations"
+  )
+  expect_error(
+    bcf(
+      X_train = X,
+      Z_train = Z,
+      y_train = y,
+      propensity_train = pi_vec,
+      rfx_group_ids_train = group_with_na,
+      num_gfr = 0,
+      num_burnin = 0,
+      num_mcmc = 2,
+      general_params = list(propensity_covariate = "none"),
+      random_effects_params = list(model_spec = "intercept_only")
+    ),
+    "cannot contain any NA"
+  )
+  expect_error(
+    predict(
+      bcf_base,
+      X = X,
+      Z = Z,
+      propensity = pi_vec,
+      rfx_group_ids = group_with_na,
+      rfx_basis = basis,
+      terms = "rfx"
+    ),
+    "cannot contain any NA"
+  )
+  expect_error(
+    createRandomEffectsDataset(group_with_na, basis),
+    "cannot contain any NA"
+  )
+  expect_error(
+    createRandomEffectsTracker(group_with_na),
+    "cannot contain any NA"
+  )
+  expect_error(
+    bcf_base$rfx_samples$predict(group_with_na, basis),
+    "cannot contain any NA"
+  )
 })

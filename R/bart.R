@@ -901,10 +901,22 @@ bart <- function(
     if (link_is_cloglog) {
       stop("Random effects with a cloglog link are unsupported")
     }
+    if (any(is.na(rfx_group_ids_train))) {
+      stop("rfx_group_ids_train cannot contain any NA values")
+    }
+    if (length(rfx_group_ids_train) != nrow(X_train)) {
+      stop("X_train and rfx_group_ids_train must have the same number of observations")
+    }
     group_ids_factor <- factor(rfx_group_ids_train)
     rfx_group_ids_train <- as.integer(group_ids_factor)
     has_rfx <- TRUE
     if (!is.null(rfx_group_ids_test)) {
+      if (any(is.na(rfx_group_ids_test))) {
+        stop("rfx_group_ids_test cannot contain any NA values")
+      }
+      if ((!is.null(X_test)) && (length(rfx_group_ids_test) != nrow(X_test))) {
+        stop("X_test and rfx_group_ids_test must have the same number of observations")
+      }
       group_ids_factor_test <- factor(
         rfx_group_ids_test,
         levels = levels(group_ids_factor)
@@ -2783,6 +2795,12 @@ predict.bartmodel <- function(
 
   # Recode group IDs to integer vector (if passed as, for example, a vector of county names, etc...)
   if (!is.null(rfx_group_ids)) {
+    if (any(is.na(rfx_group_ids))) {
+      stop("rfx_group_ids cannot contain any NA values")
+    }
+    if (length(rfx_group_ids) != nrow(X)) {
+      stop("X and rfx_group_ids must have the same number of observations")
+    }
     rfx_unique_group_ids <- object$rfx_unique_group_ids
     group_ids_factor <- factor(rfx_group_ids, levels = rfx_unique_group_ids)
     if (sum(is.na(group_ids_factor)) > 0) {
