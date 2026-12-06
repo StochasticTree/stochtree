@@ -129,42 +129,77 @@ test_that("BART: precision weight direction, constant scaling, probit, and RFX",
   prec_mean <- weighted.mean(y, w)
   expect_lt(abs(mean(m$y_hat_train) - prec_mean), 0.5)
 
-  # Constant weights c = 100 rescale sigma2 by ~100 and preserve fit accuracy
+  # Constant weights c = 100 rescale global sigma2 by exact c and leave y_hat invariant
+  c_scale <- 100.0
   f <- 5.0 * X[, 1]
   y_reg <- f + rnorm(n, 0, 1.0)
+  set.seed(NULL)
+  pair_seed_scale <- sample.int(1000000L, 1L)
+  pair_seed_zero <- sample.int(1000000L, 1L)
+  set.seed(100)
   m1 <- bart(
     X_train = X, y_train = y_reg,
     observation_weights = rep(1.0, n),
-    num_gfr = 0, num_burnin = 100, num_mcmc = 100,
-    general_params = list(random_seed = 3L)
+    num_gfr = 0, num_burnin = 0, num_mcmc = 5,
+    general_params = list(
+      standardize = FALSE,
+      sigma2_global_init = 1.5,
+      random_seed = pair_seed_scale
+    )
   )
   m100 <- bart(
     X_train = X, y_train = y_reg,
-    observation_weights = rep(100.0, n),
-    num_gfr = 0, num_burnin = 100, num_mcmc = 100,
-    general_params = list(random_seed = 3L)
+    observation_weights = rep(c_scale, n),
+    num_gfr = 0, num_burnin = 0, num_mcmc = 5,
+    general_params = list(
+      standardize = FALSE,
+      sigma2_global_init = c_scale * 1.5,
+      random_seed = pair_seed_scale
+    )
   )
-  rmse_1 <- sqrt(mean((rowMeans(m1$y_hat_train) - f)^2))
-  rmse_100 <- sqrt(mean((rowMeans(m100$y_hat_train) - f)^2))
-  expect_lt(abs(rmse_100 - rmse_1), 0.2)
-  ratio <- mean(m100$sigma2_global_samples) / mean(m1$sigma2_global_samples)
-  expect_gt(ratio, 50.0)
-  expect_lt(ratio, 200.0)
+  expect_equal(m100$y_hat_train, m1$y_hat_train, tolerance = 1e-12)
+  expect_equal(
+    m100$sigma2_global_samples,
+    c_scale * m1$sigma2_global_samples,
+    tolerance = 1e-12
+  )
 
-  # Partial-zero weights completely ignore corrupted outlier rows when priors are fixed
-  y_corrupt <- y_reg
+  # Partial-zero weights completely ignore zero-weight outlier rows when priors and mean match
   w_partial <- rep(1.0, n)
-  y_corrupt[1:10] <- 1e6
   w_partial[1:10] <- 0.0
+  y_base <- y_reg
+  y_base[1:10] <- 0.0
+  y_corrupt <- y_base
+  y_corrupt[1:5] <- 1e6
+  y_corrupt[6:10] <- -1e6
+  m_base <- bart(
+    X_train = X, y_train = y_base,
+    observation_weights = w_partial,
+    num_gfr = 0, num_burnin = 0, num_mcmc = 5,
+    general_params = list(
+      standardize = FALSE,
+      sigma2_global_init = 1.0,
+      random_seed = pair_seed_zero
+    ),
+    mean_forest_params = list(sigma2_leaf_init = 0.05, sigma2_leaf_scale = 0.05)
+  )
   m_partial <- bart(
     X_train = X, y_train = y_corrupt,
     observation_weights = w_partial,
-    num_gfr = 0, num_burnin = 100, num_mcmc = 100,
-    general_params = list(standardize = FALSE, sigma2_init = 1.0, random_seed = 4L),
+    num_gfr = 0, num_burnin = 0, num_mcmc = 5,
+    general_params = list(
+      standardize = FALSE,
+      sigma2_global_init = 1.0,
+      random_seed = pair_seed_zero
+    ),
     mean_forest_params = list(sigma2_leaf_init = 0.05, sigma2_leaf_scale = 0.05)
   )
-  rmse_clean <- sqrt(mean((rowMeans(m_partial$y_hat_train[11:n, ]) - f[11:n])^2))
-  expect_lt(rmse_clean, 1.0)
+  expect_equal(m_partial$y_hat_train, m_base$y_hat_train, tolerance = 1e-12)
+  expect_equal(
+    m_partial$sigma2_global_samples,
+    m_base$sigma2_global_samples,
+    tolerance = 1e-12
+  )
 
   # Probit latent weights match analytical posterior mode (Phi(eta*) ≈ 0.604 vs 0.396)
   y_bin <- ifelse(first, 1, 0)
@@ -394,26 +429,43 @@ test_that("BCF: observation_weights with cloglog outcome raises error", {
 
 test_that("BCF: constant weights rescale sigma2 and zero weights sample finite prior", {
   skip_on_cran()
-  d <- make_bcf_data(n = 150, seed = 9)
+  d <- make_bcf_data(n = 80, seed = 9)
+  c_scale <- 100.0
+  set.seed(NULL)
+  pair_seed <- sample.int(1000000L, 1L)
   m1 <- bcf(
     X_train = d$X_train, Z_train = d$Z_train, y_train = d$y_train,
     propensity_train = d$pi_train,
     observation_weights = rep(1.0, d$n_train),
-    num_gfr = 0, num_burnin = 50, num_mcmc = 50,
-    general_params = list(adaptive_coding = TRUE, random_seed = 8L)
+    num_gfr = 0, num_burnin = 0, num_mcmc = 5,
+    general_params = list(
+      standardize = FALSE,
+      sigma2_global_init = 1.5,
+      adaptive_coding = TRUE,
+      random_seed = pair_seed
+    )
   )
   m100 <- bcf(
     X_train = d$X_train, Z_train = d$Z_train, y_train = d$y_train,
     propensity_train = d$pi_train,
-    observation_weights = rep(100.0, d$n_train),
-    num_gfr = 0, num_burnin = 50, num_mcmc = 50,
-    general_params = list(adaptive_coding = TRUE, random_seed = 8L)
+    observation_weights = rep(c_scale, d$n_train),
+    num_gfr = 0, num_burnin = 0, num_mcmc = 5,
+    general_params = list(
+      standardize = FALSE,
+      sigma2_global_init = c_scale * 1.5,
+      adaptive_coding = TRUE,
+      random_seed = pair_seed
+    )
   )
-  ratio <- mean(m100$sigma2_global_samples) / mean(m1$sigma2_global_samples)
-  expect_gt(ratio, 40.0)
-  expect_lt(ratio, 250.0)
-  expect_gt(cor(rowMeans(m1$y_hat_train), rowMeans(m100$y_hat_train)), 0.9)
+  expect_equal(m100$y_hat_train, m1$y_hat_train, tolerance = 1e-11)
+  expect_equal(m100$tau_hat_train, m1$tau_hat_train, tolerance = 1e-11)
+  expect_equal(
+    m100$sigma2_global_samples,
+    c_scale * m1$sigma2_global_samples,
+    tolerance = 1e-11
+  )
 
+  set.seed(8)
   m_zero <- bcf(
     X_train = d$X_train, Z_train = d$Z_train, y_train = d$y_train,
     propensity_train = d$pi_train,

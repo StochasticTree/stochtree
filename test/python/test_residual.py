@@ -111,7 +111,7 @@ class TestResidual:
 
         # Get the current residual after running the sampler
         updated_resid = residual.get_residual()
-        np.testing.assert_almost_equal(expected_resid, updated_resid)
+        np.testing.assert_allclose(expected_resid, updated_resid, rtol=0, atol=1e-12)
 
     def test_prepare_for_sampler_and_adjust_residual_nonzero(self):
         n = 5

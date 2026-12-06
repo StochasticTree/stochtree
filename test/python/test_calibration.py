@@ -33,13 +33,9 @@ class TestCalibration:
         y_std = (y - np.mean(y)) / np.std(y)
         reg_model = linear_model.LinearRegression()
         reg_model.fit(X, y_std)
+        assert reg_model.rank_ < p
         mse = mean_squared_error(y_std, reg_model.predict(X))
-        if reg_model.rank_ < p:
-            with pytest.warns(UserWarning):
-                lamb = calibrate_global_error_variance(
-                    X=X, y=y, nu=nu, q=q, standardize=True
-                )
-        else:
+        with pytest.warns(UserWarning):
             lamb = calibrate_global_error_variance(
                 X=X, y=y, nu=nu, q=q, standardize=True
             )

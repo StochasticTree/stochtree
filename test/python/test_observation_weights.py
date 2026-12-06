@@ -123,44 +123,77 @@ class TestBARTObservationWeights:
         prec_mean = np.average(y, weights=w)
         assert abs(m.y_hat_train.mean() - prec_mean) < 0.5
 
-        # Constant weights c = 100 rescale sigma2 by ~100 and preserve fit accuracy
+        # Constant weights c = 100 rescale global sigma2 by exact c and leave y_hat invariant
+        c_scale = 100.0
         f = 5.0 * X[:, 0]
         y_reg = f + rng.normal(0, 1.0, n)
+        pair_seed_scale = int(np.random.default_rng().integers(1, 1_000_000))
         m1 = BARTModel()
         m1.sample(
             X_train=X, y_train=y_reg,
             observation_weights=np.ones(n),
-            num_gfr=0, num_burnin=100, num_mcmc=100,
-            general_params={"random_seed": 3},
+            num_gfr=0, num_burnin=0, num_mcmc=5,
+            general_params={
+                "standardize": False,
+                "sigma2_init": 1.5,
+                "random_seed": pair_seed_scale,
+            },
         )
         m100 = BARTModel()
         m100.sample(
             X_train=X, y_train=y_reg,
-            observation_weights=np.full(n, 100.0),
-            num_gfr=0, num_burnin=100, num_mcmc=100,
-            general_params={"random_seed": 3},
+            observation_weights=np.full(n, c_scale),
+            num_gfr=0, num_burnin=0, num_mcmc=5,
+            general_params={
+                "standardize": False,
+                "sigma2_init": c_scale * 1.5,
+                "random_seed": pair_seed_scale,
+            },
         )
-        rmse_1 = np.sqrt(np.mean((m1.y_hat_train.mean(axis=1) - f) ** 2))
-        rmse_100 = np.sqrt(np.mean((m100.y_hat_train.mean(axis=1) - f) ** 2))
-        assert abs(rmse_100 - rmse_1) < 0.2
-        ratio = m100.global_var_samples.mean() / m1.global_var_samples.mean()
-        assert 50.0 < ratio < 200.0
+        np.testing.assert_allclose(m100.y_hat_train, m1.y_hat_train, rtol=0, atol=1e-12)
+        np.testing.assert_allclose(
+            m100.global_var_samples, c_scale * m1.global_var_samples, rtol=0, atol=1e-12
+        )
 
-        # Partial-zero weights completely ignore corrupted outlier rows when priors are fixed
-        y_corrupt = y_reg.copy()
+        # Partial-zero weights completely ignore zero-weight outlier rows when priors and mean match
         w_partial = np.ones(n)
-        y_corrupt[:10] = 1e6
         w_partial[:10] = 0.0
+        y_base = y_reg.copy()
+        y_base[:10] = 0.0
+        y_corrupt = y_base.copy()
+        y_corrupt[:5] = 1e6
+        y_corrupt[5:10] = -1e6
+        pair_seed_zero = int(np.random.default_rng().integers(1, 1_000_000))
+        m_base = BARTModel()
+        m_base.sample(
+            X_train=X, y_train=y_base,
+            observation_weights=w_partial,
+            num_gfr=0, num_burnin=0, num_mcmc=5,
+            general_params={
+                "standardize": False,
+                "sigma2_init": 1.0,
+                "random_seed": pair_seed_zero,
+            },
+            mean_forest_params={"sigma2_leaf_init": 0.05, "sigma2_leaf_scale": 0.05},
+        )
         m_partial = BARTModel()
         m_partial.sample(
             X_train=X, y_train=y_corrupt,
             observation_weights=w_partial,
-            num_gfr=0, num_burnin=100, num_mcmc=100,
-            general_params={"standardize": False, "sigma2_init": 1.0, "random_seed": 4},
+            num_gfr=0, num_burnin=0, num_mcmc=5,
+            general_params={
+                "standardize": False,
+                "sigma2_init": 1.0,
+                "random_seed": pair_seed_zero,
+            },
             mean_forest_params={"sigma2_leaf_init": 0.05, "sigma2_leaf_scale": 0.05},
         )
-        rmse_clean = np.sqrt(np.mean((m_partial.y_hat_train[10:].mean(axis=1) - f[10:]) ** 2))
-        assert rmse_clean < 1.0
+        np.testing.assert_allclose(
+            m_partial.y_hat_train, m_base.y_hat_train, rtol=0, atol=1e-12
+        )
+        np.testing.assert_allclose(
+            m_partial.global_var_samples, m_base.global_var_samples, rtol=0, atol=1e-12
+        )
 
     def test_probit_and_rfx_observation_weights(self):
         """Probit latent draws and random effects respect observation_weights."""
@@ -362,25 +395,39 @@ class TestBCFObservationWeights:
             )
 
     def test_constant_weights_and_zero_weights_bcf(self):
-        """BCF constant weights rescale sigma2 without degrading fit, and all-zero weights sample prior."""
-        X_train, Z_train, y_train, pi_train, _, _, _, n_train, _ = make_bcf_data(n=150, seed=9)
+        """BCF constant weights rescale global sigma2 by exact c and preserve predictions, and all-zero weights sample prior."""
+        X_train, Z_train, y_train, pi_train, _, _, _, n_train, _ = make_bcf_data(n=80, seed=9)
+        c_scale = 100.0
+        pair_seed = int(np.random.default_rng().integers(1, 1_000_000))
         m1 = BCFModel()
         m1.sample(
             X_train=X_train, Z_train=Z_train, y_train=y_train, propensity_train=pi_train,
             observation_weights=np.ones(n_train),
-            num_gfr=0, num_burnin=50, num_mcmc=50,
-            general_params={"adaptive_coding": True, "random_seed": 8},
+            num_gfr=0, num_burnin=0, num_mcmc=5,
+            general_params={
+                "standardize": False,
+                "sigma2_global_init": 1.5,
+                "adaptive_coding": True,
+                "random_seed": pair_seed,
+            },
         )
         m100 = BCFModel()
         m100.sample(
             X_train=X_train, Z_train=Z_train, y_train=y_train, propensity_train=pi_train,
-            observation_weights=np.full(n_train, 100.0),
-            num_gfr=0, num_burnin=50, num_mcmc=50,
-            general_params={"adaptive_coding": True, "random_seed": 8},
+            observation_weights=np.full(n_train, c_scale),
+            num_gfr=0, num_burnin=0, num_mcmc=5,
+            general_params={
+                "standardize": False,
+                "sigma2_global_init": c_scale * 1.5,
+                "adaptive_coding": True,
+                "random_seed": pair_seed,
+            },
         )
-        ratio = m100.global_var_samples.mean() / m1.global_var_samples.mean()
-        assert 40.0 < ratio < 250.0
-        assert np.corrcoef(m1.y_hat_train.mean(axis=1), m100.y_hat_train.mean(axis=1))[0, 1] > 0.9
+        np.testing.assert_allclose(m100.y_hat_train, m1.y_hat_train, rtol=0, atol=1e-11)
+        np.testing.assert_allclose(m100.tau_hat_train, m1.tau_hat_train, rtol=0, atol=1e-11)
+        np.testing.assert_allclose(
+            m100.global_var_samples, c_scale * m1.global_var_samples, rtol=0, atol=1e-11
+        )
 
         m_zero = BCFModel()
         m_zero.sample(

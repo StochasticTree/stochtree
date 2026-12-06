@@ -1479,17 +1479,14 @@ class TestBCFBooleanTreatment:
 
 
     def test_bcf_variance_forest_rfx_and_tau0_coding_weights(self):
-        # 1. BCF random effects posterior SD with a variance forest (#457)
-        num_groups = 10
-        group_size = 10
-        n = num_groups * group_size
-        group = np.repeat(np.arange(num_groups, dtype=int), group_size)
-        idx = np.arange(1, n + 1, dtype=float)
-        X = np.column_stack([np.sin(idx), np.cos(idx)])
-        Z = (idx % 2 == 0).astype(float)
+        # 1. BCF 1-step MCMC RFX draw uses variance-forest weights exp(f_v(x_i)) (~1e-6)
+        # rather than fixed sigma2_global_init (1e4) (#457).
+        n = 20
+        group = np.repeat(np.array([0, 1], dtype=int), n // 2)
+        X = np.linspace(0.0, 1.0, n).reshape(-1, 1)
+        Z = np.tile([0.0, 1.0], n // 2)
         pi = np.full(n, 0.5)
-        group_effects = np.linspace(-3.0, 3.0, num_groups)
-        y = group_effects[group] + 0.5 * Z + 0.05 * np.sin(7.0 * idx)
+        y = np.where(group == 0, -5.0, 5.0)
 
         m_rfx = BCFModel()
         m_rfx.sample(
@@ -1498,76 +1495,240 @@ class TestBCFBooleanTreatment:
             y_train=y,
             propensity_train=pi,
             rfx_group_ids_train=group,
-            num_gfr=5,
-            num_burnin=60,
-            num_mcmc=60,
-            general_params={"random_seed": 1, "propensity_covariate": "none", "num_chains": 2},
-            prognostic_forest_params={"num_trees": 10},
-            treatment_effect_forest_params={"num_trees": 5},
-            variance_forest_params={"num_trees": 10},
-            random_effects_params={"model_spec": "intercept_only"},
+            num_gfr=0,
+            num_burnin=0,
+            num_mcmc=1,
+            general_params={
+                "standardize": False,
+                "sigma2_global_init": 1e4,
+                "propensity_covariate": "none",
+                "adaptive_coding": False,
+            },
+            prognostic_forest_params={
+                "num_trees": 1,
+                "alpha": 1e-12,
+                "sample_sigma2_leaf": False,
+                "sigma2_leaf_init": 1e-12,
+            },
+            treatment_effect_forest_params={
+                "num_trees": 1,
+                "alpha": 1e-12,
+                "sample_intercept": False,
+                "sample_sigma2_leaf": False,
+                "sigma2_leaf_init": 1e-12,
+            },
+            variance_forest_params={
+                "num_trees": 1,
+                "alpha": 1e-12,
+                "var_forest_leaf_init": 1e-6,
+                "var_forest_prior_shape": 1e6,
+                "var_forest_prior_scale": 1.0,
+            },
+            random_effects_params={
+                "model_spec": "intercept_only",
+                "working_parameter_prior_mean": np.array([1.0]),
+                "working_parameter_prior_cov": np.array([[1.0]]),
+                "group_parameter_prior_cov": np.array([[1.0]]),
+                "variance_prior_shape": 1e6,
+                "variance_prior_scale": 1e6,
+            },
         )
+        assert float(m_rfx.sigma2_x_train[0, 0]) < 0.02
         rfx = m_rfx.predict(X=X, Z=Z, propensity=pi, rfx_group_ids=group, terms="rfx")
-        b = rfx[::group_size]
-        diff_sd = (b[1:] - b[0]).std(axis=1).mean()
-        assert diff_sd < 0.15
+        assert float(rfx[n - 1, 0] - rfx[0, 0]) > 9.5
 
-        # 2. Heteroskedastic BCF tau_0 and adaptive_coding (b_0, b_1) precision weighting (#457)
-        # First half (X=0): tiny noise (0.02), true effect +2.0
-        # Second half (X=1): huge noise (5.0), apparent effect -4.0
-        # Unweighted OLS pulls CATE to -1.0; inverse-variance weighting concentrates near +2.0.
-        n_het = 120
+        # 2. Exact 1-step equivalence (#457): warm-starting a heteroskedastic variance forest
+        # with v(x) in {0.2, 5.0} produces identical 1-step mu, tau, tau_0, and (b_0, b_1)
+        # draws to running with fixed observation_weights = 1 / v(x) in {5.0, 0.2}.
+        n_het = 20
         half = n_het // 2
-        idx_het = np.arange(1, n_het + 1, dtype=float)
-        X_het = np.zeros((n_het, 1))
-        X_het[half:, 0] = 1.0
-        Z_het = (idx_het % 2 == 0).astype(float)
+        X_het = np.where(np.arange(n_het) < half, 0.0, 1.0).reshape(-1, 1)
+        Z_het = np.tile([0.0, 1.0], half)
         pi_het = np.full(n_het, 0.5)
-        y_het = np.empty(n_het)
-        y_het[:half] = 2.0 * Z_het[:half] + 0.02 * np.sin(5.0 * idx_het[:half])
-        y_het[half:] = -4.0 * Z_het[half:] + 5.0 * np.sin(5.0 * idx_het[half:])
+        y_het = np.where(
+            np.arange(n_het) < half, 2.0 * Z_het, -4.0 * Z_het
+        ) + 0.1 * np.sin(np.arange(1, n_het + 1, dtype=float))
+        obs_w_equiv = np.where(X_het[:, 0] <= 0.5, 5.0, 0.2)
+        rng_seeds = np.random.default_rng()
 
-        for adaptive_coding, sample_intercept, tau_leaf_var in (
-            (False, True, 1e-8),
+        for adaptive_coding, sample_intercept, tau_root in (
+            (False, True, 0.0),
             (True, False, 1.0),
         ):
-            m_het = BCFModel()
-            m_het.sample(
+            init_seed = int(rng_seeds.integers(1, 1_000_000))
+            step_seed = int(rng_seeds.integers(1, 1_000_000))
+            base_var = BCFModel()
+            base_var.sample(
                 X_train=X_het,
                 Z_train=Z_het,
                 y_train=y_het,
                 propensity_train=pi_het,
-                num_gfr=5,
-                num_burnin=60,
-                num_mcmc=60,
+                num_gfr=0,
+                num_burnin=0,
+                num_mcmc=1,
                 general_params={
-                    "random_seed": 2,
+                    "standardize": False,
+                    "sigma2_global_init": 1.0,
                     "propensity_covariate": "none",
                     "adaptive_coding": adaptive_coding,
+                    "random_seed": init_seed,
                 },
                 prognostic_forest_params={
                     "num_trees": 1,
-                    "min_samples_leaf": n_het,
+                    "alpha": 1e-12,
                     "sample_sigma2_leaf": False,
-                    "sigma2_leaf_init": 1e-8,
+                    "sigma2_leaf_init": 0.5,
                 },
                 treatment_effect_forest_params={
                     "num_trees": 1,
-                    "min_samples_leaf": n_het,
+                    "alpha": 1e-12,
                     "sample_sigma2_leaf": False,
                     "sample_intercept": sample_intercept,
-                    "sigma2_leaf_init": tau_leaf_var,
+                    "sigma2_leaf_init": 0.5,
                 },
-                variance_forest_params={"num_trees": 10, "min_samples_leaf": 5},
+                variance_forest_params={"num_trees": 1, "alpha": 1e-12},
             )
-            cate_mean = float(m_het.tau_hat_train.mean())
-            assert 1.5 < cate_mean < 2.5
+            base_var.forest_container_mu.set_root_leaves(0, 0.0)
+            base_var.forest_container_tau.set_root_leaves(0, tau_root)
+            if sample_intercept:
+                base_var.tau_0_samples[0, 0] = 0.0
+            if adaptive_coding:
+                base_var.b0_samples[0] = -0.5
+                base_var.b1_samples[0] = 0.5
+            base_var.forest_container_variance.add_numeric_split(
+                0, 0, 0, 0, 0.5, float(np.log(0.2)), float(np.log(5.0))
+            )
+
+            base_obs = BCFModel()
+            base_obs.sample(
+                X_train=X_het,
+                Z_train=Z_het,
+                y_train=y_het,
+                propensity_train=pi_het,
+                observation_weights=obs_w_equiv,
+                num_gfr=0,
+                num_burnin=0,
+                num_mcmc=1,
+                general_params={
+                    "standardize": False,
+                    "sample_sigma2_global": False,
+                    "sigma2_global_init": 1.0,
+                    "propensity_covariate": "none",
+                    "adaptive_coding": adaptive_coding,
+                    "random_seed": init_seed,
+                },
+                prognostic_forest_params={
+                    "num_trees": 1,
+                    "alpha": 1e-12,
+                    "sample_sigma2_leaf": False,
+                    "sigma2_leaf_init": 0.5,
+                },
+                treatment_effect_forest_params={
+                    "num_trees": 1,
+                    "alpha": 1e-12,
+                    "sample_sigma2_leaf": False,
+                    "sample_intercept": sample_intercept,
+                    "sigma2_leaf_init": 0.5,
+                },
+            )
+            base_obs.forest_container_mu.set_root_leaves(0, 0.0)
+            base_obs.forest_container_tau.set_root_leaves(0, tau_root)
+            if sample_intercept:
+                base_obs.tau_0_samples[0, 0] = 0.0
+            if adaptive_coding:
+                base_obs.b0_samples[0] = -0.5
+                base_obs.b1_samples[0] = 0.5
+
+            step_var = BCFModel()
+            step_var.sample(
+                X_train=X_het,
+                Z_train=Z_het,
+                y_train=y_het,
+                propensity_train=pi_het,
+                num_gfr=0,
+                num_burnin=0,
+                num_mcmc=1,
+                previous_model_json=base_var.to_json(),
+                previous_model_warmstart_sample_num=0,
+                general_params={
+                    "standardize": False,
+                    "sigma2_global_init": 1.0,
+                    "propensity_covariate": "none",
+                    "adaptive_coding": adaptive_coding,
+                    "random_seed": step_seed,
+                },
+                prognostic_forest_params={
+                    "num_trees": 1,
+                    "min_samples_leaf": 2,
+                    "sample_sigma2_leaf": False,
+                    "sigma2_leaf_init": 0.5,
+                },
+                treatment_effect_forest_params={
+                    "num_trees": 1,
+                    "min_samples_leaf": 2,
+                    "sample_sigma2_leaf": False,
+                    "sample_intercept": sample_intercept,
+                    "sigma2_leaf_init": 0.5,
+                },
+                variance_forest_params={"num_trees": 1, "min_samples_leaf": 2},
+            )
+            step_obs = BCFModel()
+            step_obs.sample(
+                X_train=X_het,
+                Z_train=Z_het,
+                y_train=y_het,
+                propensity_train=pi_het,
+                observation_weights=obs_w_equiv,
+                num_gfr=0,
+                num_burnin=0,
+                num_mcmc=1,
+                previous_model_json=base_obs.to_json(),
+                previous_model_warmstart_sample_num=0,
+                general_params={
+                    "standardize": False,
+                    "sample_sigma2_global": False,
+                    "sigma2_global_init": 1.0,
+                    "propensity_covariate": "none",
+                    "adaptive_coding": adaptive_coding,
+                    "random_seed": step_seed,
+                },
+                prognostic_forest_params={
+                    "num_trees": 1,
+                    "min_samples_leaf": 2,
+                    "sample_sigma2_leaf": False,
+                    "sigma2_leaf_init": 0.5,
+                },
+                treatment_effect_forest_params={
+                    "num_trees": 1,
+                    "min_samples_leaf": 2,
+                    "sample_sigma2_leaf": False,
+                    "sample_intercept": sample_intercept,
+                    "sigma2_leaf_init": 0.5,
+                },
+            )
+            np.testing.assert_allclose(
+                step_var.mu_hat_train, step_obs.mu_hat_train, rtol=0, atol=1e-12
+            )
+            np.testing.assert_allclose(
+                step_var.tau_hat_train, step_obs.tau_hat_train, rtol=0, atol=1e-12
+            )
+            if sample_intercept:
+                np.testing.assert_allclose(
+                    step_var.tau_0_samples, step_obs.tau_0_samples, rtol=0, atol=1e-12
+                )
+            if adaptive_coding:
+                np.testing.assert_allclose(
+                    step_var.b0_samples, step_obs.b0_samples, rtol=0, atol=1e-12
+                )
+                np.testing.assert_allclose(
+                    step_var.b1_samples, step_obs.b1_samples, rtol=0, atol=1e-12
+                )
 
     def test_bcf_previous_model_warmstart_and_leaf_scale_resets(self):
         import warnings
         import pytest
 
-        n = 150
+        n = 40
         idx = np.arange(1, n + 1, dtype=float)
         X = np.column_stack([np.sin(idx), np.cos(idx), (idx / n)])
         Z = (idx % 2 == 0).astype(float)
@@ -1585,15 +1746,16 @@ class TestBCFBooleanTreatment:
                 y_train=y,
                 propensity_train=pi,
                 num_gfr=0,
-                num_burnin=30,
-                num_mcmc=15,
-                general_params={"random_seed": 1, "propensity_covariate": "none"},
-                prognostic_forest_params={"num_trees": 10},
-                treatment_effect_forest_params={"num_trees": 5},
-                variance_forest_params={"num_trees": 10},
+                num_burnin=5,
+                num_mcmc=3,
+                general_params={"propensity_covariate": "none"},
+                prognostic_forest_params={"num_trees": 5, "min_samples_leaf": 2},
+                treatment_effect_forest_params={"num_trees": 5, "min_samples_leaf": 2},
+                variance_forest_params={"num_trees": 5, "min_samples_leaf": 2},
             )
         js = prev.to_json()
 
+        pair_seed = int(np.random.default_rng().integers(1, 1_000_000))
         fresh = BCFModel()
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
@@ -1602,11 +1764,31 @@ class TestBCFBooleanTreatment:
                 Z_train=Z,
                 y_train=y,
                 propensity_train=pi,
-                num_mcmc=10,
-                general_params={"random_seed": 2, "propensity_covariate": "none"},
-                prognostic_forest_params={"num_trees": 10},
-                treatment_effect_forest_params={"num_trees": 5},
-                variance_forest_params={"num_trees": 10},
+                num_mcmc=3,
+                general_params={"random_seed": pair_seed, "propensity_covariate": "none"},
+                prognostic_forest_params={"num_trees": 5, "min_samples_leaf": 2},
+                treatment_effect_forest_params={"num_trees": 5, "min_samples_leaf": 2},
+                variance_forest_params={"num_trees": 5, "min_samples_leaf": 2},
+            )
+
+        continued_1 = BCFModel()
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            continued_1.sample(
+                X_train=X,
+                Z_train=Z,
+                y_train=y,
+                propensity_train=pi,
+                num_mcmc=3,
+                previous_model_json=js,
+                general_params={
+                    "random_seed": pair_seed,
+                    "propensity_covariate": "none",
+                    "num_chains": 1,
+                },
+                prognostic_forest_params={"num_trees": 5, "min_samples_leaf": 2},
+                treatment_effect_forest_params={"num_trees": 5, "min_samples_leaf": 2},
+                variance_forest_params={"num_trees": 5, "min_samples_leaf": 2},
             )
 
         continued = BCFModel()
@@ -1616,26 +1798,33 @@ class TestBCFBooleanTreatment:
                 Z_train=Z,
                 y_train=y,
                 propensity_train=pi,
-                num_mcmc=10,
+                num_mcmc=3,
                 previous_model_json=js,
                 general_params={
-                    "random_seed": 2,
+                    "random_seed": pair_seed,
                     "propensity_covariate": "none",
                     "num_chains": 6,
                 },
-                prognostic_forest_params={"num_trees": 10},
-                treatment_effect_forest_params={"num_trees": 5},
-                variance_forest_params={"num_trees": 10},
+                prognostic_forest_params={"num_trees": 5, "min_samples_leaf": 2},
+                treatment_effect_forest_params={"num_trees": 5, "min_samples_leaf": 2},
+                variance_forest_params={"num_trees": 5, "min_samples_leaf": 2},
             )
         assert continued.num_gfr == 0
-        assert continued.y_hat_train.shape == (n, 60)
-        assert not np.array_equal(continued.y_hat_train[:, :10], fresh.y_hat_train)
-        rmse_continued = float(np.sqrt(np.mean((continued.y_hat_train.mean(axis=1) - f) ** 2)))
-        assert rmse_continued < 0.35
+        assert continued.y_hat_train.shape == (n, 18)
+        assert not np.array_equal(continued.y_hat_train[:, :3], fresh.y_hat_train)
+        np.testing.assert_allclose(
+            continued.y_hat_train[:, :3], continued_1.y_hat_train, rtol=0, atol=1e-12
+        )
+        np.testing.assert_allclose(
+            continued.sigma2_x_train[:, :3],
+            continued_1.sigma2_x_train,
+            rtol=0,
+            atol=1e-12,
+        )
 
         # leaf-scale-init (#461): 2D tau sigma2_leaf_init is not mutated, and cold multi-chain
         # runs reset both mu and tau leaf scales on each chain
-        init_tau_arr = np.array([[1000.0]])
+        init_tau_arr = np.array([[1e6]])
         m_chains = BCFModel()
         m_chains.sample(
             X_train=X[:20],
@@ -1644,38 +1833,36 @@ class TestBCFBooleanTreatment:
             propensity_train=pi[:20],
             num_gfr=0,
             num_burnin=0,
-            num_mcmc=15,
+            num_mcmc=5,
             general_params={
-                "random_seed": 3,
+                "standardize": False,
                 "propensity_covariate": "none",
                 "num_chains": 3,
                 "sample_sigma2_global": False,
-                "sigma2_global_init": 1000.0,
+                "sigma2_global_init": 1e8,
                 "adaptive_coding": False,
             },
             prognostic_forest_params={
-                "num_trees": 20,
+                "num_trees": 30,
                 "alpha": 1e-12,
-                "sigma2_leaf_shape": 10.0,
-                "sigma2_leaf_scale": 0.001,
-                "sigma2_leaf_init": 1000.0,
+                "sigma2_leaf_shape": 1000.0,
+                "sigma2_leaf_scale": 1.0,
+                "sigma2_leaf_init": 1e6,
             },
             treatment_effect_forest_params={
-                "num_trees": 20,
+                "num_trees": 30,
                 "alpha": 1e-12,
-                "sigma2_leaf_shape": 10.0,
-                "sigma2_leaf_scale": 0.001,
+                "sigma2_leaf_shape": 1000.0,
+                "sigma2_leaf_scale": 1.0,
                 "sample_sigma2_leaf": True,
                 "sigma2_leaf_init": init_tau_arr,
             },
         )
-        assert init_tau_arr[0, 0] == 1000.0
-        mu_draws = m_chains.leaf_scale_mu_samples.reshape(3, 15)
-        tau_draws = m_chains.leaf_scale_tau_samples.reshape(3, 15)
-        assert mu_draws[0, -1] < 0.05 and mu_draws[1, -1] < 0.05
-        assert mu_draws[0, 0] > 2.0 and mu_draws[1, 0] > 2.0 and mu_draws[2, 0] > 2.0
-        assert tau_draws[0, -1] < 0.05 and tau_draws[1, -1] < 0.05
-        assert tau_draws[0, 0] > 2.0 and tau_draws[1, 0] > 2.0 and tau_draws[2, 0] > 2.0
+        assert init_tau_arr[0, 0] == 1e6
+        mu_draws = m_chains.leaf_scale_mu_samples.reshape(3, 5)
+        tau_draws = m_chains.leaf_scale_tau_samples.reshape(3, 5)
+        assert np.all(mu_draws[:2, -1] < 0.05) and np.all(mu_draws[:, 0] > 500.0)
+        assert np.all(tau_draws[:2, -1] < 0.05) and np.all(tau_draws[:, 0] > 500.0)
 
     def test_bcf_preprocessing_and_validation(self):
         import warnings
@@ -1742,30 +1929,35 @@ class TestBCFBooleanTreatment:
         )
         assert np.all(np.isfinite(m_one.y_hat_train))
 
-        # 2. Two-valued non-integer/negative covariates in GFR
-        X_bin = np.column_stack([
-            np.where(idx < n // 2, 0.2, 0.7),
-            np.where((idx // 2) % 2 == 0, -1.6, 0.6),
-        ])
-        tau_true = np.where(X_bin[:, 0] > 0.5, 2.0, -2.0)
-        y_bin = 1.5 * (X_bin[:, 1] > 0.0) + tau_true * Z + 0.02 * np.sin(idx.astype(float))
-        m_bin = BCFModel()
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore")
-            m_bin.sample(
-                X_train=X_bin,
+        # 2. Two-valued non-integer/negative covariates in GFR (exact 1-tree cutpoint check)
+        for low_val, high_val in ((0.2, 0.7), (-1.6, 0.6)):
+            X_two = np.where(idx < n // 2, low_val, high_val).reshape(-1, 1)
+            y_two = np.where(idx < n // 2, -5.0, 5.0) * Z
+            m_two = BCFModel()
+            m_two.sample(
+                X_train=X_two,
                 Z_train=Z,
-                y_train=y_bin,
+                y_train=y_two,
                 propensity_train=pi,
-                num_gfr=10,
+                num_gfr=1,
                 num_burnin=0,
                 num_mcmc=0,
-                general_params={"random_seed": 9, "propensity_covariate": "none"},
-                prognostic_forest_params={"num_trees": 20},
-                treatment_effect_forest_params={"num_trees": 20},
+                general_params={
+                    "keep_gfr": True,
+                    "propensity_covariate": "none",
+                },
+                prognostic_forest_params={"num_trees": 1, "alpha": 1e-12},
+                treatment_effect_forest_params={
+                    "num_trees": 1,
+                    "max_depth": 1,
+                    "min_samples_leaf": 1,
+                    "sample_intercept": False,
+                },
             )
-        assert m_bin.tau_hat_train[X_bin[:, 0] > 0.5, -1].mean() > 1.2
-        assert m_bin.tau_hat_train[X_bin[:, 0] < 0.5, -1].mean() < -1.2
+            assert not m_two.forest_container_tau.is_leaf_node(0, 0, 0)
+            assert m_two.forest_container_tau.node_split_threshold(
+                0, 0, 0
+            ) == pytest.approx(low_val, abs=1e-12)
 
         # 3. Upfront validation errors (with is_sampled() == False)
         X_num = np.column_stack([x, (idx % 3).astype(float)])
@@ -1852,35 +2044,87 @@ class TestBCFBooleanTreatment:
                     },
                 )
 
-        # 2. bcf-probit-tau0 (#461): with tight tau(X) prior, tau_0 recovers the +1.4 probit effect
+        # 2. bcf-probit-tau0 (#461): 1-step warm-start from tau_0 = 20.0 with zero-root trees.
+        # When Z * tau_0 is included in eta_pred (= 20 on Z=1), truncated-normal latent draws
+        # z_i | y_i=1, eta_i=20 concentrate around 20.0 (SD ~ 0.32 on 20 treated rows), whereas
+        # omitting Z * tau_0 draws from TN(0, 1; >0) and collapses tau_0 to ~0.8 in 1 step.
+        n_prob = 40
+        X_prob = rng.uniform(-1.0, 1.0, size=(n_prob, 2))
+        Z_prob = np.tile([0.0, 1.0], n_prob // 2)
+        pi_prob = np.full(n_prob, 0.5)
+        y_prob = Z_prob.copy()
+
+        m_init = BCFModel()
+        with pytest.warns(UserWarning, match="Global error variance"):
+            m_init.sample(
+                X_train=X_prob,
+                Z_train=Z_prob,
+                y_train=y_prob,
+                propensity_train=pi_prob,
+                num_gfr=0,
+                num_burnin=0,
+                num_mcmc=1,
+                general_params={
+                    "propensity_covariate": "none",
+                    "adaptive_coding": False,
+                    "outcome_model": OutcomeModel(outcome="binary", link="probit"),
+                },
+                prognostic_forest_params={
+                    "num_trees": 1,
+                    "alpha": 1e-12,
+                    "sample_sigma2_leaf": False,
+                    "sigma2_leaf_init": 1e-12,
+                },
+                treatment_effect_forest_params={
+                    "num_trees": 1,
+                    "alpha": 1e-12,
+                    "sample_intercept": True,
+                    "tau_0_prior_var": 1e6,
+                    "sample_sigma2_leaf": False,
+                    "sigma2_leaf_init": 1e-12,
+                },
+            )
+        m_init.forest_container_mu.set_root_leaves(0, 0.0)
+        m_init.forest_container_tau.set_root_leaves(0, 0.0)
+        m_init.tau_0_samples[0, 0] = 20.0
+
         m_probit = BCFModel()
-        m_probit.sample(
-            X_train=X,
-            Z_train=Z,
-            y_train=y,
-            propensity_train=pi,
-            num_gfr=5,
-            num_burnin=60,
-            num_mcmc=60,
-            general_params={
-                "random_seed": 1,
-                "propensity_covariate": "none",
-                "adaptive_coding": False,
-                "outcome_model": OutcomeModel(outcome="binary", link="probit"),
-            },
-            prognostic_forest_params={"num_trees": 15},
-            treatment_effect_forest_params={
-                "num_trees": 5,
-                "sample_intercept": True,
-                "sample_sigma2_leaf": False,
-                "sigma2_leaf_init": 1e-6,
-            },
+        with pytest.warns(UserWarning, match="Global error variance"):
+            m_probit.sample(
+                X_train=X_prob,
+                Z_train=Z_prob,
+                y_train=y_prob,
+                propensity_train=pi_prob,
+                num_gfr=0,
+                num_burnin=0,
+                num_mcmc=1,
+                previous_model_json=m_init.to_json(),
+                previous_model_warmstart_sample_num=0,
+                general_params={
+                    "propensity_covariate": "none",
+                    "adaptive_coding": False,
+                    "outcome_model": OutcomeModel(outcome="binary", link="probit"),
+                },
+                prognostic_forest_params={
+                    "num_trees": 1,
+                    "alpha": 1e-12,
+                    "sample_sigma2_leaf": False,
+                    "sigma2_leaf_init": 1e-12,
+                },
+                treatment_effect_forest_params={
+                    "num_trees": 1,
+                    "alpha": 1e-12,
+                    "sample_intercept": True,
+                    "tau_0_prior_var": 1e6,
+                    "sample_sigma2_leaf": False,
+                    "sigma2_leaf_init": 1e-12,
+                },
+            )
+        tau_0_draw = float(m_probit.tau_0_samples[0, 0])
+        assert abs(tau_0_draw - 20.0) < 3.0
+        np.testing.assert_allclose(
+            m_probit.tau_hat_train[:, 0], np.full(n_prob, tau_0_draw), rtol=0, atol=1e-4
         )
-        # Before fix, tau_0_samples collapsed near 0 (~0.05); with fix, concentrates around +1.4
-        tau_0_mean = float(m_probit.tau_0_samples[0].mean())
-        tau_hat_mean = float(m_probit.tau_hat_train.mean())
-        assert 1.0 < tau_0_mean < 1.8
-        assert 1.0 < tau_hat_mean < 1.8
 
     def test_bcf_multichain_keep_burnin_and_json_string_list(self):
         rng = np.random.default_rng(461)
