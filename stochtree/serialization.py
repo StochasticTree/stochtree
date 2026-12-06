@@ -162,7 +162,7 @@ class JSONSerializer:
         # Runtime checks
         if not isinstance(field_vector, np.ndarray):
             raise ValueError("field_vector must be a numpy array")
-        field_vector = np.squeeze(field_vector)
+        field_vector = np.atleast_1d(np.squeeze(field_vector))
         if field_vector.ndim > 1:
             warnings.warn(
                 "field_vector has more than 1 dimension. It will be flattened in row-major order using np.ravel()"
@@ -197,7 +197,7 @@ class JSONSerializer:
             raise ValueError(
                 "field_vector must be a numpy array with integer data types"
             )
-        field_vector = np.squeeze(field_vector)
+        field_vector = np.atleast_1d(np.squeeze(field_vector))
         if field_vector.ndim > 1:
             warnings.warn(
                 "field_vector has more than 1 dimension. It will be flattened in row-major order using np.ravel()"

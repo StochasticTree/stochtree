@@ -105,7 +105,9 @@ class Dataset:
         """
         if not isinstance(variance_weights, np.ndarray):
             raise ValueError("variance_weights must be a numpy array.")
-        variance_weights_ = np.ascontiguousarray(np.squeeze(variance_weights), dtype=float)
+        variance_weights_ = np.ascontiguousarray(
+            np.atleast_1d(np.squeeze(variance_weights)), dtype=float
+        )
         if variance_weights_.ndim != 1:
             raise ValueError("variance_weights must be a 1-dimensional numpy array.")
         n = variance_weights_.size
@@ -131,7 +133,9 @@ class Dataset:
             )
         if not isinstance(variance_weights, np.ndarray):
             raise ValueError("variance_weights must be a numpy array.")
-        variance_weights_ = np.ascontiguousarray(np.squeeze(variance_weights), dtype=float)
+        variance_weights_ = np.ascontiguousarray(
+            np.atleast_1d(np.squeeze(variance_weights)), dtype=float
+        )
         n = variance_weights_.size
         if variance_weights_.ndim != 1:
             raise ValueError("variance_weights must be a 1-dimensional numpy array.")
@@ -349,7 +353,9 @@ class Residual:
         """
         if not isinstance(update_vector, np.ndarray):
             raise ValueError("update_vector must be a numpy array.")
-        update_vector_ = np.ascontiguousarray(np.squeeze(update_vector), dtype=float)
+        update_vector_ = np.ascontiguousarray(
+            np.atleast_1d(np.squeeze(update_vector)), dtype=float
+        )
         if not update_vector_.ndim == 1:
             raise ValueError("update_vector must be a 1-dimensional numpy array.")
         n = update_vector_.size
@@ -366,7 +372,9 @@ class Residual:
         """
         if not isinstance(update_vector, np.ndarray):
             raise ValueError("update_vector must be a numpy array.")
-        update_vector_ = np.ascontiguousarray(np.squeeze(update_vector), dtype=float)
+        update_vector_ = np.ascontiguousarray(
+            np.atleast_1d(np.squeeze(update_vector)), dtype=float
+        )
         if not update_vector_.ndim == 1:
             raise ValueError("update_vector must be a 1-dimensional numpy array.")
         n = update_vector_.size

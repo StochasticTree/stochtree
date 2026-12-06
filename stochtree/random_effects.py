@@ -135,7 +135,9 @@ class RandomEffectsDataset:
         """
         if not isinstance(variance_weights, np.ndarray):
             raise ValueError("variance_weights must be a numpy array.")
-        variance_weights_ = np.ascontiguousarray(np.squeeze(variance_weights), dtype=float)
+        variance_weights_ = np.ascontiguousarray(
+            np.atleast_1d(np.squeeze(variance_weights)), dtype=float
+        )
         if variance_weights_.ndim != 1:
             raise ValueError(
                 "variance_weights must be a 1-dimensional numpy array."
@@ -163,7 +165,9 @@ class RandomEffectsDataset:
             )
         if not isinstance(variance_weights, np.ndarray):
             raise ValueError("variance_weights must be a numpy array.")
-        variance_weights_ = np.ascontiguousarray(np.squeeze(variance_weights), dtype=float)
+        variance_weights_ = np.ascontiguousarray(
+            np.atleast_1d(np.squeeze(variance_weights)), dtype=float
+        )
         if variance_weights_.ndim != 1:
             raise ValueError(
                 "variance_weights must be a 1-dimensional numpy array."
@@ -438,13 +442,15 @@ class RandomEffectsContainer:
             The xi and beta arrays have dimension (`num_components`, `num_groups`, `num_samples`) and are simply matrices if `num_components = 1`.
             The sigma array has dimension (`num_components`, `num_samples`) and is simply a vector if `num_components = 1`.
         """
-        # num_samples = self.rfx_container_cpp.NumSamples()
-        # num_components = self.rfx_container_cpp.NumComponents()
-        # num_groups = self.rfx_container_cpp.NumGroups()
-        beta_samples = np.squeeze(self.rfx_container_cpp.GetBeta())
-        xi_samples = np.squeeze(self.rfx_container_cpp.GetXi())
-        alpha_samples = np.squeeze(self.rfx_container_cpp.GetAlpha())
-        sigma_samples = np.squeeze(self.rfx_container_cpp.GetSigma())
+        beta_samples = self.rfx_container_cpp.GetBeta()
+        xi_samples = self.rfx_container_cpp.GetXi()
+        alpha_samples = self.rfx_container_cpp.GetAlpha()
+        sigma_samples = self.rfx_container_cpp.GetSigma()
+        if self.rfx_container_cpp.NumComponents() == 1:
+            beta_samples = beta_samples[0]
+            xi_samples = xi_samples[0]
+            alpha_samples = alpha_samples[0]
+            sigma_samples = sigma_samples[0]
         output = {
             "beta_samples": beta_samples,
             "xi_samples": xi_samples,

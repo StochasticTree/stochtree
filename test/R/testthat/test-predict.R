@@ -1918,3 +1918,202 @@ test_that("Missing (NaN and NA) covariates route right consistently in sampling 
   expect_identical(bcf_pred$y_hat, bcf_sentinel$y_hat)
   expect_identical(bcf_pred$tau_hat, bcf_sentinel$tau_hat)
 })
+
+test_that("Single-draw, single-row, single-group shapes and PPD random_seed work (#461)", {
+  skip_on_cran()
+
+  set.seed(461)
+  n <- 40
+  X <- matrix(runif(n * 3), ncol = 3)
+  pi_vec <- rep(0.5, n)
+  Z <- rbinom(n, 1, pi_vec)
+  Z_multi <- matrix(runif(n * 2), ncol = 2)
+  pi_multi <- matrix(0.5, nrow = n, ncol = 2)
+  groups_one <- rep(1L, n)
+  groups_two <- rep(c(1L, 2L), each = n / 2)
+  y <- 1.0 + X[, 1] + 1.5 * Z + rnorm(n, sd = 0.2)
+
+  # 1. Single-draw (num_mcmc = 1, num_gfr = 2, keep_gfr = FALSE), 1-row, 1-group in BART
+  m_bart <- bart(
+    X_train = X,
+    y_train = y,
+    rfx_group_ids_train = groups_one,
+    X_test = X[1, , drop = FALSE],
+    rfx_group_ids_test = groups_one[1],
+    num_gfr = 2,
+    num_burnin = 0,
+    num_mcmc = 1,
+    general_params = list(
+      random_seed = 1L,
+      keep_gfr = FALSE,
+      sample_sigma2_global = FALSE
+    ),
+    mean_forest_params = list(num_trees = 10),
+    variance_forest_params = list(num_trees = 5),
+    random_effects_params = list(model_spec = "intercept_only")
+  )
+  expect_equal(dim(m_bart$y_hat_train), c(n, 1))
+  expect_equal(dim(m_bart$y_hat_test), c(1, 1))
+  expect_equal(dim(m_bart$sigma2_x_hat_train), c(n, 1))
+  p1 <- predict(
+    m_bart,
+    X = X[1, , drop = FALSE],
+    rfx_group_ids = groups_one[1],
+    type = "posterior",
+    terms = "all"
+  )
+  p2 <- predict(
+    m_bart,
+    X = X[1:2, , drop = FALSE],
+    rfx_group_ids = groups_one[1:2],
+    type = "posterior",
+    terms = "all"
+  )
+  expect_equal(dim(p1$y_hat), c(1, 1))
+  expect_equal(p1$y_hat, p2$y_hat[1, , drop = FALSE], tolerance = 1e-12)
+  p1_mean <- predict(
+    m_bart,
+    X = X[1, , drop = FALSE],
+    rfx_group_ids = groups_one[1],
+    type = "mean",
+    terms = "all"
+  )
+  expect_length(p1_mean$y_hat, 1)
+  expect_length(p1_mean$variance_forest_predictions, 1)
+
+  # 2. Single-draw, 1-row, 1-group in BCF (adaptive_coding + intercept_plus_treatment)
+  m_bcf <- bcf(
+    X_train = X,
+    Z_train = Z,
+    y_train = y,
+    propensity_train = pi_vec,
+    rfx_group_ids_train = groups_one,
+    X_test = X[1, , drop = FALSE],
+    Z_test = Z[1],
+    propensity_test = pi_vec[1],
+    rfx_group_ids_test = groups_one[1],
+    num_gfr = 2,
+    num_burnin = 0,
+    num_mcmc = 1,
+    general_params = list(
+      random_seed = 2L,
+      keep_gfr = FALSE,
+      adaptive_coding = TRUE,
+      sample_sigma2_global = FALSE
+    ),
+    prognostic_forest_params = list(num_trees = 10),
+    treatment_effect_forest_params = list(num_trees = 5),
+    variance_forest_params = list(num_trees = 5),
+    random_effects_params = list(model_spec = "intercept_plus_treatment")
+  )
+  expect_equal(dim(m_bcf$y_hat_train), c(n, 1))
+  expect_equal(dim(m_bcf$tau_hat_train), c(n, 1))
+  expect_equal(dim(m_bcf$y_hat_test), c(1, 1))
+  b1 <- predict(
+    m_bcf,
+    X = X[1, , drop = FALSE],
+    Z = Z[1],
+    propensity = pi_vec[1],
+    rfx_group_ids = groups_one[1],
+    type = "posterior",
+    terms = "all"
+  )
+  b2 <- predict(
+    m_bcf,
+    X = X[1:2, , drop = FALSE],
+    Z = Z[1:2],
+    propensity = pi_vec[1:2],
+    rfx_group_ids = groups_one[1:2],
+    type = "posterior",
+    terms = "all"
+  )
+  expect_equal(dim(b1$y_hat), c(1, 1))
+  expect_equal(dim(b1$tau_hat), c(1, 1))
+  expect_equal(b1$y_hat, b2$y_hat[1, , drop = FALSE], tolerance = 1e-12)
+  expect_equal(b1$tau_hat, b2$tau_hat[1, , drop = FALSE], tolerance = 1e-12)
+
+  # 3. Multivariate treatment + intercept_plus_treatment with 1 draw, 1 row, and intervals
+  m_mv <- bcf(
+    X_train = X,
+    Z_train = Z_multi,
+    y_train = y,
+    propensity_train = pi_multi,
+    rfx_group_ids_train = groups_two,
+    num_gfr = 0,
+    num_burnin = 0,
+    num_mcmc = 1,
+    general_params = list(random_seed = 3L, adaptive_coding = FALSE),
+    prognostic_forest_params = list(num_trees = 5),
+    treatment_effect_forest_params = list(num_trees = 5),
+    random_effects_params = list(model_spec = "intercept_plus_treatment")
+  )
+  expect_equal(dim(m_mv$tau_hat_train), c(n, 2, 1))
+  mv1 <- predict(
+    m_mv,
+    X = X[1, , drop = FALSE],
+    Z = Z_multi[1, , drop = FALSE],
+    propensity = pi_multi[1, , drop = FALSE],
+    rfx_group_ids = groups_two[1],
+    terms = "all"
+  )
+  mv2 <- predict(
+    m_mv,
+    X = X[1:2, , drop = FALSE],
+    Z = Z_multi[1:2, , drop = FALSE],
+    propensity = pi_multi[1:2, , drop = FALSE],
+    rfx_group_ids = groups_two[1:2],
+    terms = "all"
+  )
+  expect_equal(dim(mv1$tau_hat), c(1, 2, 1))
+  expect_equal(mv1$tau_hat, mv2$tau_hat[1, , , drop = FALSE], tolerance = 1e-12)
+  iv_mv <- computeBCFPosteriorInterval(
+    m_mv,
+    terms = "cate",
+    X = X[1:3, , drop = FALSE],
+    Z = Z_multi[1:3, , drop = FALSE],
+    propensity = pi_multi[1:3, , drop = FALSE],
+    rfx_group_ids = groups_two[1:3]
+  )
+  expect_equal(dim(iv_mv$lower), c(3, 2))
+
+  # 4. Posterior predictive random_seed is reproducible and restores .Random.seed
+  set.seed(999)
+  seed_before <- .Random.seed
+  ppd_b1 <- sampleBARTPosteriorPredictive(
+    m_bart,
+    X = X[1:5, , drop = FALSE],
+    rfx_group_ids = groups_one[1:5],
+    num_draws_per_sample = 2,
+    random_seed = 17L
+  )
+  expect_identical(.Random.seed, seed_before)
+  ppd_b2 <- sampleBARTPosteriorPredictive(
+    m_bart,
+    X = X[1:5, , drop = FALSE],
+    rfx_group_ids = groups_one[1:5],
+    num_draws_per_sample = 2,
+    random_seed = 17L
+  )
+  expect_identical(ppd_b1, ppd_b2)
+
+  ppd_c1 <- sampleBCFPosteriorPredictive(
+    m_bcf,
+    X = X[1:5, , drop = FALSE],
+    Z = Z[1:5],
+    propensity = pi_vec[1:5],
+    rfx_group_ids = groups_one[1:5],
+    num_draws_per_sample = 2,
+    random_seed = 19L
+  )
+  expect_identical(.Random.seed, seed_before)
+  ppd_c2 <- sampleBCFPosteriorPredictive(
+    m_bcf,
+    X = X[1:5, , drop = FALSE],
+    Z = Z[1:5],
+    propensity = pi_vec[1:5],
+    rfx_group_ids = groups_one[1:5],
+    num_draws_per_sample = 2,
+    random_seed = 19L
+  )
+  expect_identical(ppd_c1, ppd_c2)
+})

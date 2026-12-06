@@ -175,3 +175,16 @@ class TestSklearnClassifier:
             probs_custom,
             clf_reload.predict_proba(X, rfx_group_ids=group_ids, rfx_basis=rfx_basis),
         )
+
+        reg_1cov_1draw = StochTreeBARTRegressor(
+            num_gfr=0,
+            num_burnin=0,
+            num_mcmc=1,
+            general_params={"random_seed": 17},
+            mean_forest_params={"num_trees": 10},
+        )
+        reg_1cov_1draw.fit(X[:, :1], X[:, 0] * 2.0 + 0.1)
+        reg_reload = pickle.loads(pickle.dumps(reg_1cov_1draw))
+        np.testing.assert_allclose(
+            reg_1cov_1draw.predict(X[:, :1]), reg_reload.predict(X[:, :1])
+        )

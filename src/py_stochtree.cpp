@@ -1947,7 +1947,7 @@ class JsonCpp {
 
   void AddDoubleVector(std::string field_name, py::array_t<double> field_vector) {
     int vec_length = field_vector.size();
-    auto accessor = field_vector.mutable_unchecked<1>();
+    auto accessor = field_vector.unchecked<1>();
     if (json_->contains(field_name)) {
       json_->at(field_name).clear();
       for (int i = 0; i < vec_length; i++) {
@@ -1963,7 +1963,7 @@ class JsonCpp {
 
   void AddDoubleVectorSubfolder(std::string subfolder_name, std::string field_name, py::array_t<double> field_vector) {
     int vec_length = field_vector.size();
-    auto accessor = field_vector.mutable_unchecked<1>();
+    auto accessor = field_vector.unchecked<1>();
     if (json_->contains(subfolder_name)) {
       if (json_->at(subfolder_name).contains(field_name)) {
         json_->at(subfolder_name).at(field_name).clear();
@@ -1987,7 +1987,7 @@ class JsonCpp {
 
   void AddIntegerVector(std::string field_name, py::array_t<int> field_vector) {
     int vec_length = field_vector.size();
-    auto accessor = field_vector.mutable_unchecked<1>();
+    auto accessor = field_vector.unchecked<1>();
     if (json_->contains(field_name)) {
       json_->at(field_name).clear();
       for (int i = 0; i < vec_length; i++) {
@@ -2003,7 +2003,7 @@ class JsonCpp {
 
   void AddIntegerVectorSubfolder(std::string subfolder_name, std::string field_name, py::array_t<int> field_vector) {
     int vec_length = field_vector.size();
-    auto accessor = field_vector.mutable_unchecked<1>();
+    auto accessor = field_vector.unchecked<1>();
     if (json_->contains(subfolder_name)) {
       if (json_->at(subfolder_name).contains(field_name)) {
         json_->at(subfolder_name).at(field_name).clear();

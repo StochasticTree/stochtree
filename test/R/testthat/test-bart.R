@@ -2006,3 +2006,122 @@ test_that("BART cloglog preserves caller class label offset and probit handles e
     c(12.5, -12.5)
   )
 })
+
+test_that("BART without mean forest and multi-chain keep_burnin work cleanly (#461)", {
+  skip_on_cran()
+
+  set.seed(461)
+  n <- 80
+  X <- matrix(runif(n * 3), ncol = 3)
+  groups <- rep(c(1L, 2L), each = n / 2)
+  y_var_only <- 11.0 + rnorm(n, sd = 0.3)
+  y_rfx <- 10.0 + 2.0 * (groups == 2L) + rnorm(n, sd = 0.1)
+
+  # 1. Variance-forest-only BART (num_trees = 0 with default sample_sigma2_leaf = TRUE)
+  m_var <- bart(
+    X_train = X,
+    y_train = y_var_only,
+    num_gfr = 2,
+    num_burnin = 0,
+    num_mcmc = 4,
+    general_params = list(random_seed = 1L),
+    mean_forest_params = list(num_trees = 0),
+    variance_forest_params = list(num_trees = 10)
+  )
+  expect_false(m_var$model_params$include_mean_forest)
+  expect_false(m_var$model_params$sample_sigma2_leaf)
+  var_preds <- predict(
+    m_var,
+    X = X[1:10, , drop = FALSE],
+    terms = "variance_forest",
+    type = "posterior"
+  )
+  set.seed(5L)
+  z_ref <- array(rnorm(length(var_preds)), dim = dim(var_preds))
+  ppd_var <- sampleBARTPosteriorPredictive(
+    m_var,
+    X = X[1:10, , drop = FALSE],
+    num_draws_per_sample = 1,
+    random_seed = 5L
+  )
+  expect_equal(dim(ppd_var), c(10, 4))
+  expect_equal(
+    ppd_var,
+    m_var$model_params$outcome_mean + sqrt(var_preds) * z_ref,
+    tolerance = 1e-12
+  )
+
+  # 2. Variance-forest + RFX BART without mean forest retains y_bar in y_hat & predict
+  m_rfx <- bart(
+    X_train = X,
+    y_train = y_rfx,
+    rfx_group_ids_train = groups,
+    X_test = X[1:10, , drop = FALSE],
+    rfx_group_ids_test = groups[1:10],
+    num_gfr = 2,
+    num_burnin = 0,
+    num_mcmc = 4,
+    general_params = list(random_seed = 2L),
+    mean_forest_params = list(num_trees = 0),
+    variance_forest_params = list(num_trees = 10),
+    random_effects_params = list(model_spec = "intercept_only")
+  )
+  expect_equal(dim(m_rfx$y_hat_train), c(n, 4))
+  expect_equal(dim(m_rfx$y_hat_test), c(10, 4))
+  preds_train <- predict(
+    m_rfx,
+    X = X,
+    rfx_group_ids = groups,
+    terms = c("y_hat", "rfx"),
+    type = "posterior"
+  )
+  preds_test <- predict(
+    m_rfx,
+    X = X[1:10, , drop = FALSE],
+    rfx_group_ids = groups[1:10],
+    terms = c("y_hat", "rfx"),
+    type = "posterior"
+  )
+  y_bar_rfx <- m_rfx$model_params$outcome_mean
+  expect_equal(
+    m_rfx$y_hat_train,
+    y_bar_rfx + preds_train$rfx_predictions,
+    tolerance = 1e-12
+  )
+  expect_equal(
+    m_rfx$y_hat_test,
+    y_bar_rfx + preds_test$rfx_predictions,
+    tolerance = 1e-12
+  )
+  expect_equal(
+    preds_train$y_hat,
+    y_bar_rfx + preds_train$rfx_predictions,
+    tolerance = 1e-12
+  )
+  pred_rfx <- predict(
+    m_rfx,
+    X = X,
+    rfx_group_ids = groups,
+    terms = "y_hat",
+    type = "mean"
+  )
+  expect_equal(pred_rfx, rowMeans(m_rfx$y_hat_train), tolerance = 1e-12)
+
+  # 3. Multi-chain keep_burnin = TRUE allocates num_burnin * num_chains draws
+  m_kb <- bart(
+    X_train = X,
+    y_train = y_rfx,
+    num_gfr = 2,
+    num_burnin = 4,
+    num_mcmc = 5,
+    general_params = list(
+      random_seed = 3L,
+      keep_gfr = FALSE,
+      keep_burnin = TRUE,
+      num_chains = 2
+    ),
+    mean_forest_params = list(num_trees = 10)
+  )
+  expect_equal(m_kb$model_params$num_samples, 18)
+  expect_equal(dim(m_kb$y_hat_train), c(n, 18))
+})

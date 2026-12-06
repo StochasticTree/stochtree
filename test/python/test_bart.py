@@ -2634,8 +2634,9 @@ class TestBARTCloglog:
                 mean_forest_params={"num_trees": 25},
             )
             classes = m.predict(X=X, terms="y_hat", scale="class")
-            np.random.seed(7)
-            ppd = m.sample_posterior_predictive(X=X, num_draws_per_sample=2)
+            ppd = m.sample_posterior_predictive(
+                X=X, num_draws_per_sample=2, random_seed=7
+            )
             assert set(np.unique(classes).tolist()).issubset(set(expected_vals))
             assert set(np.unique(ppd).tolist()).issubset(set(expected_vals))
             assert float(np.mean(classes == y_vec[:, None])) > 0.85
@@ -2710,3 +2711,115 @@ class TestBARTCloglog:
             observation_weights=np.array([0.0, 0.0]),
         )
         np.testing.assert_array_equal(z_zero_w, np.array([12.5, -12.5]))
+
+    def test_bart_no_mean_forest_and_multichain_keep_burnin(self):
+        rng = np.random.default_rng(461)
+        n = 80
+        X = rng.uniform(0.0, 1.0, size=(n, 3))
+        groups = np.repeat(np.array([0, 1], dtype=int), n // 2)
+        y_var_only = 11.0 + 0.3 * rng.standard_normal(n)
+        y_rfx = 10.0 + 2.0 * groups + 0.1 * rng.standard_normal(n)
+
+        # 1. Variance-forest-only BART (num_trees=0 with default sample_sigma2_leaf=True)
+        m_var = BARTModel()
+        m_var.sample(
+            X_train=X,
+            y_train=y_var_only,
+            num_gfr=2,
+            num_burnin=0,
+            num_mcmc=4,
+            general_params={"random_seed": 1},
+            mean_forest_params={"num_trees": 0},
+            variance_forest_params={"num_trees": 10},
+        )
+        assert not m_var.include_mean_forest
+        assert not m_var.sample_sigma2_leaf
+        var_preds = m_var.predict(
+            X=X[:10], terms="variance_forest", type="posterior"
+        )
+        z_ref = np.random.default_rng(5).normal(size=var_preds.shape)
+        ppd_var = m_var.sample_posterior_predictive(
+            X=X[:10], num_draws_per_sample=1, random_seed=5
+        )
+        assert ppd_var.shape == (10, 4)
+        np.testing.assert_allclose(
+            ppd_var,
+            m_var.y_bar + np.sqrt(var_preds) * z_ref,
+            rtol=1e-12,
+            atol=1e-12,
+        )
+
+        # 2. Variance-forest + RFX BART without mean forest retains y_bar in y_hat & predict
+        m_rfx = BARTModel()
+        m_rfx.sample(
+            X_train=X,
+            y_train=y_rfx,
+            rfx_group_ids_train=groups,
+            X_test=X[:10],
+            rfx_group_ids_test=groups[:10],
+            num_gfr=2,
+            num_burnin=0,
+            num_mcmc=4,
+            general_params={"random_seed": 2},
+            mean_forest_params={"num_trees": 0},
+            variance_forest_params={"num_trees": 10},
+            random_effects_params={"model_spec": "intercept_only"},
+        )
+        assert m_rfx.y_hat_train.shape == (n, 4)
+        assert m_rfx.y_hat_test.shape == (10, 4)
+        preds_train = m_rfx.predict(
+            X=X, rfx_group_ids=groups, terms=["y_hat", "rfx"], type="posterior"
+        )
+        preds_test = m_rfx.predict(
+            X=X[:10],
+            rfx_group_ids=groups[:10],
+            terms=["y_hat", "rfx"],
+            type="posterior",
+        )
+        np.testing.assert_allclose(
+            m_rfx.y_hat_train,
+            m_rfx.y_bar + preds_train["rfx_predictions"],
+            rtol=1e-12,
+            atol=1e-12,
+        )
+        np.testing.assert_allclose(
+            m_rfx.y_hat_test,
+            m_rfx.y_bar + preds_test["rfx_predictions"],
+            rtol=1e-12,
+            atol=1e-12,
+        )
+        np.testing.assert_allclose(
+            preds_train["y_hat"],
+            m_rfx.y_bar + preds_train["rfx_predictions"],
+            rtol=1e-12,
+            atol=1e-12,
+        )
+        pred_rfx = m_rfx.predict(
+            X=X, rfx_group_ids=groups, terms="y_hat", type="mean"
+        )
+        np.testing.assert_allclose(
+            pred_rfx, m_rfx.y_hat_train.mean(axis=1), rtol=1e-12, atol=1e-12
+        )
+        ppd_rfx = m_rfx.sample_posterior_predictive(
+            X=X[:6], rfx_group_ids=groups[:6], num_draws_per_sample=2, random_seed=6
+        )
+        assert ppd_rfx.shape == (6, 4, 2)
+
+        # 3. Multi-chain keep_burnin=True allocates num_burnin * num_chains draws
+        m_kb = BARTModel()
+        m_kb.sample(
+            X_train=X,
+            y_train=y_rfx,
+            num_gfr=2,
+            num_burnin=4,
+            num_mcmc=5,
+            general_params={
+                "random_seed": 3,
+                "keep_gfr": False,
+                "keep_burnin": True,
+                "num_chains": 2,
+            },
+            mean_forest_params={"num_trees": 10},
+        )
+        assert m_kb.num_samples == 18
+        assert m_kb.y_hat_train.shape == (n, 18)

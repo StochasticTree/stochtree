@@ -1881,3 +1881,94 @@ class TestBCFBooleanTreatment:
         tau_hat_mean = float(m_probit.tau_hat_train.mean())
         assert 1.0 < tau_0_mean < 1.8
         assert 1.0 < tau_hat_mean < 1.8
+
+    def test_bcf_multichain_keep_burnin_and_json_string_list(self):
+        rng = np.random.default_rng(461)
+        n = 60
+        X = rng.uniform(size=(n, 3))
+        pi = np.full(n, 0.5)
+        Z = rng.binomial(1, pi).astype(float)
+        y = 1.5 * X[:, 0] + 2.0 * Z * X[:, 1] + 0.2 * rng.standard_normal(n)
+
+        # 1. bcf-keep-burnin-chains (#461): num_burnin * num_chains draws retained
+        m_kb = BCFModel()
+        m_kb.sample(
+            X_train=X,
+            Z_train=Z,
+            y_train=y,
+            propensity_train=pi,
+            num_gfr=2,
+            num_burnin=4,
+            num_mcmc=5,
+            general_params={
+                "random_seed": 1,
+                "keep_gfr": False,
+                "keep_burnin": True,
+                "num_chains": 2,
+            },
+            prognostic_forest_params={"num_trees": 10},
+            treatment_effect_forest_params={"num_trees": 5},
+        )
+        assert m_kb.num_samples == 18
+        assert m_kb.y_hat_train.shape == (n, 18)
+        assert m_kb.tau_hat_train.shape == (n, 18)
+
+        # 2. bcf-json-string-list (#461): adaptive_coding + sample_sigma2_leaf on tau forest
+        models = []
+        for seed in (11, 12):
+            m = BCFModel()
+            m.sample(
+                X_train=X,
+                Z_train=Z,
+                y_train=y,
+                propensity_train=pi,
+                num_gfr=0,
+                num_burnin=2,
+                num_mcmc=5,
+                general_params={"random_seed": seed, "adaptive_coding": True},
+                prognostic_forest_params={"num_trees": 10},
+                treatment_effect_forest_params={
+                    "num_trees": 5,
+                    "sample_sigma2_leaf": True,
+                },
+            )
+            models.append(m)
+
+        combined = BCFModel()
+        combined.from_json_string_list([m.to_json() for m in models])
+        assert isinstance(combined.sample_sigma2_leaf_tau, (bool, np.bool_))
+        assert bool(combined.sample_sigma2_leaf_tau) is True
+        np.testing.assert_allclose(
+            combined.extract_parameter("sigma2_leaf_tau"),
+            np.concatenate([m.leaf_scale_tau_samples for m in models]),
+            rtol=1e-12,
+            atol=1e-12,
+        )
+        np.testing.assert_allclose(
+            combined.extract_parameter("adaptive_coding"),
+            np.column_stack([m.extract_parameter("adaptive_coding") for m in models]),
+            rtol=1e-12,
+            atol=1e-12,
+        )
+        preds_comb = combined.predict(X=X[:8], Z=Z[:8], propensity=pi[:8])
+        preds_parts = [m.predict(X=X[:8], Z=Z[:8], propensity=pi[:8]) for m in models]
+        np.testing.assert_allclose(
+            preds_comb["tau_hat"],
+            np.column_stack([p["tau_hat"] for p in preds_parts]),
+            rtol=1e-12,
+            atol=1e-12,
+        )
+        np.testing.assert_allclose(
+            preds_comb["y_hat"],
+            np.column_stack([p["y_hat"] for p in preds_parts]),
+            rtol=1e-12,
+            atol=1e-12,
+        )
+        reloaded = BCFModel()
+        reloaded.from_json(combined.to_json())
+        np.testing.assert_allclose(
+            reloaded.predict(X=X[:8], Z=Z[:8], propensity=pi[:8])["y_hat"],
+            preds_comb["y_hat"],
+            rtol=1e-12,
+            atol=1e-12,
+        )

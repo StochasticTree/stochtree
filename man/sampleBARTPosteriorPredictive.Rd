@@ -10,7 +10,8 @@ sampleBARTPosteriorPredictive(
   leaf_basis = NULL,
   rfx_group_ids = NULL,
   rfx_basis = NULL,
-  num_draws_per_sample = NULL
+  num_draws_per_sample = NULL,
+  random_seed = NULL
 )
 }
 \arguments{
@@ -25,6 +26,8 @@ sampleBARTPosteriorPredictive(
 \item{rfx_basis}{A matrix of bases for random effects model. Required if the BART model includes random effects.}
 
 \item{num_draws_per_sample}{The number of posterior predictive samples to draw for each posterior sample. Defaults to a heuristic based on the number of samples in a BART model (i.e. if the BART model has >1000 draws, we use 1 draw from the likelihood per sample, otherwise we upsample to ensure intervals are based on at least 1000 posterior predictive draws).}
+
+\item{random_seed}{(Optional) Integer seed for posterior predictive simulation. If \code{NULL} (the default), draws use R's current global RNG state; if provided, R's \code{.Random.seed} is temporarily seeded for the draw and restored on exit.}
 }
 \value{
 Array of posterior predictive samples with dimensions (num_observations, num_posterior_samples, num_draws_per_sample) if num_draws_per_sample > 1, otherwise (num_observations, num_posterior_samples).

@@ -85,6 +85,8 @@ class BCFModel:
     def __init__(self) -> None:
         # Internal flag for whether the sample() method has been run
         self.sampled = False
+        # Numpy random number generator, seeded by sample() if random_seed is set
+        self.rng = np.random.default_rng()
 
     def sample(
         self,
@@ -1755,7 +1757,7 @@ class BCFModel:
         #     num_retained_samples += num_gfr
         num_retained_samples += num_gfr
         if keep_burnin:
-            num_retained_samples += num_burnin
+            num_retained_samples += num_burnin * num_chains
         self.num_samples = num_retained_samples
         self.sample_sigma2_global = sample_sigma2_global
         self.sample_sigma2_leaf_mu = sample_sigma2_leaf_mu
@@ -2187,13 +2189,13 @@ class BCFModel:
                     if self.sample_tau_0:
                         tau_basis_old = np.squeeze(tau_basis_train).copy()
                     tau_basis_train = (
-                        1 - np.squeeze(Z_train)
-                    ) * current_b_0 + np.squeeze(Z_train) * current_b_1
+                        1 - Z_train.ravel()
+                    ) * current_b_0 + Z_train.ravel() * current_b_1
                     forest_dataset_train.update_basis(tau_basis_train)
                     if self.has_test:
                         tau_basis_test = (
-                            1 - np.squeeze(Z_test)
-                        ) * current_b_0 + np.squeeze(Z_test) * current_b_1
+                            1 - Z_test.ravel()
+                        ) * current_b_0 + Z_test.ravel() * current_b_1
                         forest_dataset_test.update_basis(tau_basis_test)
                     if keep_sample:
                         self.b0_samples[sample_counter] = current_b_0
@@ -2339,13 +2341,13 @@ class BCFModel:
                         else:
                             current_b_1 = b_1
                         tau_basis_train = (
-                            1 - np.squeeze(Z_train)
-                        ) * current_b_0 + np.squeeze(Z_train) * current_b_1
+                            1 - Z_train.ravel()
+                        ) * current_b_0 + Z_train.ravel() * current_b_1
                         forest_dataset_train.update_basis(tau_basis_train)
                         if self.has_test:
                             tau_basis_test = (
-                                1 - np.squeeze(Z_test)
-                            ) * current_b_0 + np.squeeze(Z_test) * current_b_1
+                                1 - Z_test.ravel()
+                            ) * current_b_0 + Z_test.ravel() * current_b_1
                             forest_dataset_test.update_basis(tau_basis_test)
                         forest_sampler_tau.propagate_basis_update(
                             forest_dataset_train, residual_train, active_forest_tau
@@ -2460,13 +2462,13 @@ class BCFModel:
                         if previous_b1_samples is not None:
                             current_b_1 = previous_b1_samples[warmstart_index]
                         tau_basis_train = (
-                            1 - np.squeeze(Z_train)
-                        ) * current_b_0 + np.squeeze(Z_train) * current_b_1
+                            1 - Z_train.ravel()
+                        ) * current_b_0 + Z_train.ravel() * current_b_1
                         forest_dataset_train.update_basis(tau_basis_train)
                         if self.has_test:
                             tau_basis_test = (
-                                1 - np.squeeze(Z_test)
-                            ) * current_b_0 + np.squeeze(Z_test) * current_b_1
+                                1 - Z_test.ravel()
+                            ) * current_b_0 + Z_test.ravel() * current_b_1
                             forest_dataset_test.update_basis(tau_basis_test)
                         forest_sampler_tau.propagate_basis_update(
                             forest_dataset_train, residual_train, active_forest_tau
@@ -2576,13 +2578,13 @@ class BCFModel:
                         current_b_0 = b_0
                         current_b_1 = b_1
                         tau_basis_train = (
-                            1 - np.squeeze(Z_train)
-                        ) * current_b_0 + np.squeeze(Z_train) * current_b_1
+                            1 - Z_train.ravel()
+                        ) * current_b_0 + Z_train.ravel() * current_b_1
                         forest_dataset_train.update_basis(tau_basis_train)
                         if self.has_test:
                             tau_basis_test = (
-                                1 - np.squeeze(Z_test)
-                            ) * current_b_0 + np.squeeze(Z_test) * current_b_1
+                                1 - Z_test.ravel()
+                            ) * current_b_0 + Z_test.ravel() * current_b_1
                             forest_dataset_test.update_basis(tau_basis_test)
                         forest_sampler_tau.propagate_basis_update(
                             forest_dataset_train, residual_train, active_forest_tau
@@ -2874,13 +2876,13 @@ class BCFModel:
                         if self.sample_tau_0:
                             tau_basis_old = np.squeeze(tau_basis_train).copy()
                         tau_basis_train = (
-                            1 - np.squeeze(Z_train)
-                        ) * current_b_0 + np.squeeze(Z_train) * current_b_1
+                            1 - Z_train.ravel()
+                        ) * current_b_0 + Z_train.ravel() * current_b_1
                         forest_dataset_train.update_basis(tau_basis_train)
                         if self.has_test:
                             tau_basis_test = (
-                                1 - np.squeeze(Z_test)
-                            ) * current_b_0 + np.squeeze(Z_test) * current_b_1
+                                1 - Z_test.ravel()
+                            ) * current_b_0 + Z_test.ravel() * current_b_1
                             forest_dataset_test.update_basis(tau_basis_test)
                         if keep_sample:
                             self.b0_samples[sample_counter] = current_b_0
@@ -3001,8 +3003,10 @@ class BCFModel:
             b0_weights = np.expand_dims(self.b0_samples, axis=(0, 2))
             control_adj_train = self.tau_hat_train * b0_weights * self.y_std
             self.tau_hat_train = self.tau_hat_train * adaptive_coding_weights
-            self.mu_hat_train = self.mu_hat_train + np.squeeze(control_adj_train)
-        self.tau_hat_train = np.squeeze(self.tau_hat_train * self.y_std)
+            self.mu_hat_train = self.mu_hat_train + control_adj_train[:, :, 0]
+        self.tau_hat_train = self.tau_hat_train * self.y_std
+        if not self.multivariate_treatment:
+            self.tau_hat_train = self.tau_hat_train[:, :, 0]
         # Fold tau_0 into tau_hat_train so the attribute holds the full CATE (tau_0 + tau(X))
         if self.sample_tau_0:
             tau_0_vec = self.tau_0_samples[
@@ -3028,7 +3032,7 @@ class BCFModel:
                 np.atleast_3d(Z_train).swapaxes(1, 2), self.tau_hat_train
             ).sum(axis=2)
         else:
-            treatment_term_train = Z_train * np.squeeze(self.tau_hat_train)
+            treatment_term_train = Z_train * self.tau_hat_train
         self.y_hat_train = self.mu_hat_train + treatment_term_train
         if self.has_test:
             mu_raw_test = self.forest_container_mu.forest_container_cpp.Predict(
@@ -3046,8 +3050,10 @@ class BCFModel:
                 b0_weights = np.expand_dims(self.b0_samples, axis=(0, 2))
                 control_adj_test = self.tau_hat_test * b0_weights * self.y_std
                 self.tau_hat_test = self.tau_hat_test * adaptive_coding_weights_test
-                self.mu_hat_test = self.mu_hat_test + np.squeeze(control_adj_test)
-            self.tau_hat_test = np.squeeze(self.tau_hat_test * self.y_std)
+                self.mu_hat_test = self.mu_hat_test + control_adj_test[:, :, 0]
+            self.tau_hat_test = self.tau_hat_test * self.y_std
+            if not self.multivariate_treatment:
+                self.tau_hat_test = self.tau_hat_test[:, :, 0]
             # Fold tau_0 into tau_hat_test so the attribute holds the full CATE (tau_0 + tau(X))
             if self.sample_tau_0:
                 if self.adaptive_coding:
@@ -3069,7 +3075,7 @@ class BCFModel:
                     np.atleast_3d(Z_test).swapaxes(1, 2), self.tau_hat_test
                 ).sum(axis=2)
             else:
-                treatment_term_test = Z_test * np.squeeze(self.tau_hat_test)
+                treatment_term_test = Z_test * self.tau_hat_test
             self.y_hat_test = self.mu_hat_test + treatment_term_test
 
         # TODO: make rfx_preds_train and rfx_preds_test persistent properties
@@ -3392,9 +3398,11 @@ class BCFModel:
                 if predict_mu_forest or predict_mu_forest_intermediate:
                     b0_weights = np.expand_dims(self.b0_samples, axis=(0, 2))
                     control_adj = tau_raw * b0_weights * self.y_std
-                    mu_x_forest = mu_x_forest + np.squeeze(control_adj)
+                    mu_x_forest = mu_x_forest + control_adj[:, :, 0]
                 tau_raw = tau_raw * adaptive_coding_weights
-            tau_x_forest = np.squeeze(tau_raw * self.y_std)
+            tau_x_forest = tau_raw * self.y_std
+            if Z.shape[1] == 1:
+                tau_x_forest = tau_x_forest[:, :, 0]
             # tau_x_forest is the forest-only component tau(X); compute cate_x_forest
             # (tau_0 + tau(X)) for the "cate" term and treatment_term used in y_hat
             if getattr(self, "sample_tau_0", False) and hasattr(self, "tau_0_samples"):
@@ -3421,7 +3429,7 @@ class BCFModel:
                     np.atleast_3d(Z).swapaxes(1, 2), cate_x_forest
                 ).sum(axis=2)
             else:
-                treatment_term = Z * np.squeeze(cate_x_forest)
+                treatment_term = Z * cate_x_forest
 
         # Random effects data checks
         if has_rfx:
@@ -3509,14 +3517,15 @@ class BCFModel:
         # Add raw RFX predictions to mu and tau if warranted by the RFX model spec
         if predict_prog_function:
             if mu_prog_separate:
-                prognostic_function = mu_x_forest + np.squeeze(
-                    rfx_predictions_raw[:, 0, :]
-                )
+                prognostic_function = mu_x_forest + rfx_predictions_raw[:, 0, :]
             else:
                 prognostic_function = mu_x_forest
         if predict_cate_function:
             if tau_cate_separate:
-                cate = cate_x_forest + np.squeeze(rfx_predictions_raw[:, 1:, :])
+                if self.multivariate_treatment:
+                    cate = cate_x_forest + rfx_predictions_raw[:, 1:, :].swapaxes(1, 2)
+                else:
+                    cate = cate_x_forest + rfx_predictions_raw[:, 1, :]
             else:
                 cate = cate_x_forest
 
@@ -3953,6 +3962,7 @@ class BCFModel:
         rfx_group_ids: np.array = None,
         rfx_basis: np.array = None,
         num_draws_per_sample: int = None,
+        random_seed: int = None,
     ) -> np.array:
         """
         Sample from the posterior predictive distribution for outcomes modeled by BART
@@ -3971,6 +3981,8 @@ class BCFModel:
             Optional matrix of basis function evaluations for random effects. Required if the requested term includes random effects.
         num_draws_per_sample : int, optional
             The number of posterior predictive samples to draw for each posterior sample. Defaults to a heuristic based on the number of samples in a BCF model (i.e. if the BCF model has >1000 draws, we use 1 draw from the likelihood per sample, otherwise we upsample to ensure intervals are based on at least 1000 posterior predictive draws).
+        random_seed : int, optional
+            Optional integer seed for posterior predictive simulation. If ``None`` (the default), draws use the model's internal RNG (seeded by ``general_params['random_seed']`` during ``sample()`` if specified).
 
         Returns
         -------
@@ -3980,6 +3992,15 @@ class BCFModel:
         # Check the provided model object
         if not self.is_sampled():
             raise ValueError("Model has not yet been sampled")
+
+        rng = (
+            np.random.default_rng(random_seed)
+            if random_seed is not None
+            else getattr(self, "rng", None)
+        )
+        if rng is None:
+            self.rng = np.random.default_rng()
+            rng = self.rng
 
         # Determine whether the outcome is continuous (Gaussian) or binary (probit-link)
         is_probit = (
@@ -4079,14 +4100,14 @@ class BCFModel:
         if ppd_draw_multiplier > 1:
             ppd_mean = np.tile(ppd_mean, (ppd_draw_multiplier, 1, 1))
             ppd_variance = np.tile(ppd_variance, (ppd_draw_multiplier, 1, 1))
-            ppd_array = np.random.normal(
+            ppd_array = rng.normal(
                 loc=ppd_mean,
                 scale=np.sqrt(ppd_variance),
                 size=(ppd_draw_multiplier, num_observations, num_posterior_draws),
             )
             ppd_array = np.transpose(ppd_array, (1, 2, 0))
         else:
-            ppd_array = np.random.normal(
+            ppd_array = rng.normal(
                 loc=ppd_mean,
                 scale=np.sqrt(ppd_variance),
                 size=(num_observations, num_posterior_draws),
@@ -4656,17 +4677,30 @@ class BCFModel:
         if self.sample_sigma2_leaf_tau:
             for i in range(len(json_object_list)):
                 if i == 0:
-                    self.sample_sigma2_leaf_tau = json_object_list[
+                    self.leaf_scale_tau_samples = json_object_list[
                         i
                     ].get_numeric_vector("sigma2_leaf_tau_samples", "parameters")
                 else:
-                    sample_sigma2_leaf_tau = json_object_list[i].get_numeric_vector(
+                    leaf_scale_tau_samples = json_object_list[i].get_numeric_vector(
                         "sigma2_leaf_tau_samples", "parameters"
                     )
-                    self.sample_sigma2_leaf_tau = np.concatenate((
-                        self.sample_sigma2_leaf_tau,
-                        sample_sigma2_leaf_tau,
+                    self.leaf_scale_tau_samples = np.concatenate((
+                        self.leaf_scale_tau_samples,
+                        leaf_scale_tau_samples,
                     ))
+
+        if self.adaptive_coding:
+            params_dict = _raw_default.get("parameters", {})
+            b1_key = "b1_samples" if "b1_samples" in params_dict else "b_1_samples"
+            b0_key = "b0_samples" if "b0_samples" in params_dict else "b_0_samples"
+            self.b1_samples = np.concatenate([
+                json_object.get_numeric_vector(b1_key, "parameters")
+                for json_object in json_object_list
+            ])
+            self.b0_samples = np.concatenate([
+                json_object.get_numeric_vector(b0_key, "parameters")
+                for json_object in json_object_list
+            ])
 
         if self.sample_tau_0:
             tau_0_dim = int(json_object_default.get_scalar("tau_0_dim"))
