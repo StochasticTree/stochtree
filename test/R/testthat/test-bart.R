@@ -2021,24 +2021,35 @@ test_that("BART without mean forest and multi-chain keep_burnin work cleanly (#4
   m_var <- bart(
     X_train = X,
     y_train = y_var_only,
-    num_gfr = 3,
-    num_burnin = 5,
-    num_mcmc = 10,
+    num_gfr = 2,
+    num_burnin = 0,
+    num_mcmc = 4,
     general_params = list(random_seed = 1L),
     mean_forest_params = list(num_trees = 0),
     variance_forest_params = list(num_trees = 10)
   )
   expect_false(m_var$model_params$include_mean_forest)
   expect_false(m_var$model_params$sample_sigma2_leaf)
+  var_preds <- predict(
+    m_var,
+    X = X[1:10, , drop = FALSE],
+    terms = "variance_forest",
+    type = "posterior"
+  )
+  set.seed(5L)
+  z_ref <- array(rnorm(length(var_preds)), dim = dim(var_preds))
   ppd_var <- sampleBARTPosteriorPredictive(
     m_var,
     X = X[1:10, , drop = FALSE],
-    num_draws_per_sample = 10,
+    num_draws_per_sample = 1,
     random_seed = 5L
   )
-  expect_equal(dim(ppd_var), c(10, 10, 10))
-  expect_gt(mean(ppd_var), 10.0)
-  expect_lt(mean(ppd_var), 12.0)
+  expect_equal(dim(ppd_var), c(10, 4))
+  expect_equal(
+    ppd_var,
+    m_var$model_params$outcome_mean + sqrt(var_preds) * z_ref,
+    tolerance = 1e-12
+  )
 
   # 2. Variance-forest + RFX BART without mean forest retains y_bar in y_hat & predict
   m_rfx <- bart(
@@ -2047,20 +2058,46 @@ test_that("BART without mean forest and multi-chain keep_burnin work cleanly (#4
     rfx_group_ids_train = groups,
     X_test = X[1:10, , drop = FALSE],
     rfx_group_ids_test = groups[1:10],
-    num_gfr = 3,
-    num_burnin = 10,
-    num_mcmc = 20,
+    num_gfr = 2,
+    num_burnin = 0,
+    num_mcmc = 4,
     general_params = list(random_seed = 2L),
     mean_forest_params = list(num_trees = 0),
     variance_forest_params = list(num_trees = 10),
     random_effects_params = list(model_spec = "intercept_only")
   )
-  expect_equal(dim(m_rfx$y_hat_train), c(n, 20))
-  expect_equal(dim(m_rfx$y_hat_test), c(10, 20))
-  expect_gt(mean(m_rfx$y_hat_train[groups == 1L, ]), 9.3)
-  expect_lt(mean(m_rfx$y_hat_train[groups == 1L, ]), 10.7)
-  expect_gt(mean(m_rfx$y_hat_train[groups == 2L, ]), 11.3)
-  expect_lt(mean(m_rfx$y_hat_train[groups == 2L, ]), 12.7)
+  expect_equal(dim(m_rfx$y_hat_train), c(n, 4))
+  expect_equal(dim(m_rfx$y_hat_test), c(10, 4))
+  preds_train <- predict(
+    m_rfx,
+    X = X,
+    rfx_group_ids = groups,
+    terms = c("y_hat", "rfx"),
+    type = "posterior"
+  )
+  preds_test <- predict(
+    m_rfx,
+    X = X[1:10, , drop = FALSE],
+    rfx_group_ids = groups[1:10],
+    terms = c("y_hat", "rfx"),
+    type = "posterior"
+  )
+  y_bar_rfx <- m_rfx$model_params$outcome_mean
+  expect_equal(
+    m_rfx$y_hat_train,
+    y_bar_rfx + preds_train$rfx_predictions,
+    tolerance = 1e-12
+  )
+  expect_equal(
+    m_rfx$y_hat_test,
+    y_bar_rfx + preds_test$rfx_predictions,
+    tolerance = 1e-12
+  )
+  expect_equal(
+    preds_train$y_hat,
+    y_bar_rfx + preds_train$rfx_predictions,
+    tolerance = 1e-12
+  )
   pred_rfx <- predict(
     m_rfx,
     X = X,
