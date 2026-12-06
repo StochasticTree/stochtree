@@ -191,8 +191,8 @@ void add_sample_forest_container_cpp(cpp11::external_pointer<StochTree::ForestCo
 }
 
 [[cpp11::register]]
-void set_leaf_value_forest_container_cpp(cpp11::external_pointer<StochTree::ForestContainer> forest_samples, double leaf_value) {
-    forest_samples->InitializeRoot(leaf_value);
+void set_leaf_value_forest_container_cpp(cpp11::external_pointer<StochTree::ForestContainer> forest_samples, int forest_num, double leaf_value) {
+    forest_samples->SetLeafValue(forest_num, leaf_value);
 }
 
 [[cpp11::register]]
@@ -233,6 +233,7 @@ void add_numeric_split_tree_value_forest_container_cpp(cpp11::external_pointer<S
     }
     StochTree::TreeEnsemble* ensemble = forest_samples->GetEnsemble(forest_num);
     StochTree::Tree* tree = ensemble->GetTree(tree_num);
+    tree->CheckValidNodeId(leaf_num);
     if (!tree->IsLeaf(leaf_num)) {
         cpp11::stop("leaf_num is not a leaf");
     }
@@ -251,6 +252,7 @@ void add_numeric_split_tree_vector_forest_container_cpp(cpp11::external_pointer<
     std::vector<double> left_leaf_vector_cast(left_leaf_vector.begin(), left_leaf_vector.end());
     std::vector<double> right_leaf_vector_cast(right_leaf_vector.begin(), right_leaf_vector.end());
     StochTree::Tree* tree = ensemble->GetTree(tree_num);
+    tree->CheckValidNodeId(leaf_num);
     if (!tree->IsLeaf(leaf_num)) {
         cpp11::stop("leaf_num is not a leaf");
     }
@@ -304,9 +306,9 @@ cpp11::writable::integers get_overall_split_counts_forest_container_cpp(cpp11::e
     cpp11::writable::integers output(num_features);
     for (int i = 0; i < output.size(); i++) output.at(i) = 0;
     int num_samples = forest_samples->NumSamples();
-    int num_trees = forest_samples->NumTrees();
     for (int i = 0; i < num_samples; i++) {
         StochTree::TreeEnsemble* ensemble = forest_samples->GetEnsemble(i);
+        int num_trees = ensemble->NumTrees();
         for (int j = 0; j < num_trees; j++) {
             StochTree::Tree* tree = ensemble->GetTree(j);
             std::vector<int32_t> split_nodes = tree->GetInternalNodes();
@@ -324,6 +326,9 @@ cpp11::writable::integers get_overall_split_counts_forest_container_cpp(cpp11::e
 cpp11::writable::integers get_granular_split_count_array_forest_container_cpp(cpp11::external_pointer<StochTree::ForestContainer> forest_samples, int num_features) {
     int num_samples = forest_samples->NumSamples();
     int num_trees = forest_samples->NumTrees();
+    if (num_trees < 0) {
+        StochTree::Log::Fatal("Cannot compute granular split count array when forests in container have differing tree counts");
+    }
     cpp11::writable::integers output(num_features*num_samples*num_trees);
     for (int elem = 0; elem < output.size(); elem++) output.at(elem) = 0;
     for (int i = 0; i < num_samples; i++) {
@@ -342,18 +347,19 @@ cpp11::writable::integers get_granular_split_count_array_forest_container_cpp(cp
 }
 
 [[cpp11::register]]
-void set_leaf_vector_forest_container_cpp(cpp11::external_pointer<StochTree::ForestContainer> forest_samples, cpp11::doubles leaf_vector) {
+void set_leaf_vector_forest_container_cpp(cpp11::external_pointer<StochTree::ForestContainer> forest_samples, int forest_num, cpp11::doubles leaf_vector) {
     std::vector<double> leaf_vector_converted(leaf_vector.size());
     for (int i = 0; i < leaf_vector.size(); i++) {
         leaf_vector_converted[i] = leaf_vector[i];
     }
-    forest_samples->InitializeRoot(leaf_vector_converted);
+    forest_samples->SetLeafVector(forest_num, leaf_vector_converted);
 }
 
 [[cpp11::register]]
 bool is_leaf_node_forest_container_cpp(cpp11::external_pointer<StochTree::ForestContainer> forest_samples, int forest_num, int tree_num, int node_id) {
     StochTree::TreeEnsemble* ensemble = forest_samples->GetEnsemble(forest_num);
     StochTree::Tree* tree = ensemble->GetTree(tree_num);
+    tree->CheckValidNodeId(node_id);
     return tree->IsLeaf(node_id);
 }
 
@@ -361,6 +367,7 @@ bool is_leaf_node_forest_container_cpp(cpp11::external_pointer<StochTree::Forest
 bool is_numeric_split_node_forest_container_cpp(cpp11::external_pointer<StochTree::ForestContainer> forest_samples, int forest_num, int tree_num, int node_id) {
     StochTree::TreeEnsemble* ensemble = forest_samples->GetEnsemble(forest_num);
     StochTree::Tree* tree = ensemble->GetTree(tree_num);
+    tree->CheckValidNodeId(node_id);
     return tree->IsNumericSplitNode(node_id);
 }
 
@@ -368,6 +375,7 @@ bool is_numeric_split_node_forest_container_cpp(cpp11::external_pointer<StochTre
 bool is_categorical_split_node_forest_container_cpp(cpp11::external_pointer<StochTree::ForestContainer> forest_samples, int forest_num, int tree_num, int node_id) {
     StochTree::TreeEnsemble* ensemble = forest_samples->GetEnsemble(forest_num);
     StochTree::Tree* tree = ensemble->GetTree(tree_num);
+    tree->CheckValidNodeId(node_id);
     return tree->IsCategoricalSplitNode(node_id);
 }
 
@@ -375,6 +383,7 @@ bool is_categorical_split_node_forest_container_cpp(cpp11::external_pointer<Stoc
 int parent_node_forest_container_cpp(cpp11::external_pointer<StochTree::ForestContainer> forest_samples, int forest_num, int tree_num, int node_id) {
     StochTree::TreeEnsemble* ensemble = forest_samples->GetEnsemble(forest_num);
     StochTree::Tree* tree = ensemble->GetTree(tree_num);
+    tree->CheckValidNodeId(node_id);
     return tree->Parent(node_id);
 }
 
@@ -382,6 +391,7 @@ int parent_node_forest_container_cpp(cpp11::external_pointer<StochTree::ForestCo
 int left_child_node_forest_container_cpp(cpp11::external_pointer<StochTree::ForestContainer> forest_samples, int forest_num, int tree_num, int node_id) {
     StochTree::TreeEnsemble* ensemble = forest_samples->GetEnsemble(forest_num);
     StochTree::Tree* tree = ensemble->GetTree(tree_num);
+    tree->CheckValidNodeId(node_id);
     return tree->LeftChild(node_id);
 }
 
@@ -389,6 +399,7 @@ int left_child_node_forest_container_cpp(cpp11::external_pointer<StochTree::Fore
 int right_child_node_forest_container_cpp(cpp11::external_pointer<StochTree::ForestContainer> forest_samples, int forest_num, int tree_num, int node_id) {
     StochTree::TreeEnsemble* ensemble = forest_samples->GetEnsemble(forest_num);
     StochTree::Tree* tree = ensemble->GetTree(tree_num);
+    tree->CheckValidNodeId(node_id);
     return tree->RightChild(node_id);
 }
 
@@ -396,6 +407,7 @@ int right_child_node_forest_container_cpp(cpp11::external_pointer<StochTree::For
 int node_depth_forest_container_cpp(cpp11::external_pointer<StochTree::ForestContainer> forest_samples, int forest_num, int tree_num, int node_id) {
     StochTree::TreeEnsemble* ensemble = forest_samples->GetEnsemble(forest_num);
     StochTree::Tree* tree = ensemble->GetTree(tree_num);
+    tree->CheckValidNodeId(node_id);
     return tree->GetDepth(node_id);
 }
 
@@ -403,6 +415,7 @@ int node_depth_forest_container_cpp(cpp11::external_pointer<StochTree::ForestCon
 int split_index_forest_container_cpp(cpp11::external_pointer<StochTree::ForestContainer> forest_samples, int forest_num, int tree_num, int node_id) {
     StochTree::TreeEnsemble* ensemble = forest_samples->GetEnsemble(forest_num);
     StochTree::Tree* tree = ensemble->GetTree(tree_num);
+    tree->CheckValidNodeId(node_id);
     return tree->SplitIndex(node_id);
 }
 
@@ -410,6 +423,7 @@ int split_index_forest_container_cpp(cpp11::external_pointer<StochTree::ForestCo
 double split_theshold_forest_container_cpp(cpp11::external_pointer<StochTree::ForestContainer> forest_samples, int forest_num, int tree_num, int node_id) {
     StochTree::TreeEnsemble* ensemble = forest_samples->GetEnsemble(forest_num);
     StochTree::Tree* tree = ensemble->GetTree(tree_num);
+    tree->CheckValidNodeId(node_id);
     return tree->Threshold(node_id);
 }
 
@@ -417,6 +431,7 @@ double split_theshold_forest_container_cpp(cpp11::external_pointer<StochTree::Fo
 cpp11::writable::integers split_categories_forest_container_cpp(cpp11::external_pointer<StochTree::ForestContainer> forest_samples, int forest_num, int tree_num, int node_id) {
     StochTree::TreeEnsemble* ensemble = forest_samples->GetEnsemble(forest_num);
     StochTree::Tree* tree = ensemble->GetTree(tree_num);
+    tree->CheckValidNodeId(node_id);
     std::vector<std::uint32_t> raw_categories = tree->CategoryList(node_id);
     cpp11::writable::integers output(raw_categories.begin(), raw_categories.end());
     return output;
@@ -426,6 +441,7 @@ cpp11::writable::integers split_categories_forest_container_cpp(cpp11::external_
 cpp11::writable::doubles leaf_values_forest_container_cpp(cpp11::external_pointer<StochTree::ForestContainer> forest_samples, int forest_num, int tree_num, int node_id) {
     StochTree::TreeEnsemble* ensemble = forest_samples->GetEnsemble(forest_num);
     StochTree::Tree* tree = ensemble->GetTree(tree_num);
+    tree->CheckValidNodeId(node_id);
     int num_outputs = tree->OutputDimension();
     cpp11::writable::doubles output(num_outputs);
     for (int i = 0; i < num_outputs; i++) {
@@ -727,6 +743,7 @@ void add_numeric_split_tree_value_active_forest_cpp(cpp11::external_pointer<Stoc
         cpp11::stop("leaf_vector must match forest leaf dimension");
     }
     StochTree::Tree* tree = active_forest->GetTree(tree_num);
+    tree->CheckValidNodeId(leaf_num);
     if (!tree->IsLeaf(leaf_num)) {
         cpp11::stop("leaf_num is not a leaf");
     }
@@ -744,6 +761,7 @@ void add_numeric_split_tree_vector_active_forest_cpp(cpp11::external_pointer<Sto
     std::vector<double> left_leaf_vector_cast(left_leaf_vector.begin(), left_leaf_vector.end());
     std::vector<double> right_leaf_vector_cast(right_leaf_vector.begin(), right_leaf_vector.end());
     StochTree::Tree* tree = active_forest->GetTree(tree_num);
+    tree->CheckValidNodeId(leaf_num);
     if (!tree->IsLeaf(leaf_num)) {
         cpp11::stop("leaf_num is not a leaf");
     }

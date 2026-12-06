@@ -52,8 +52,9 @@ this function will return max leaf indices for every sample of a forest.
 This function uses 0-indexing, so the first forest sample corresponds to \code{forest_num = 0}, and so on.}
 }
 \value{
-\code{computeForestLeafIndices} returns a vector of size \code{num_obs * num_trees}, where \code{num_obs = nrow(covariates)}
-and \code{num_trees} is the number of trees in the relevant forest of \code{model_object}.
+\code{computeForestLeafIndices} returns a matrix of size \code{num_obs * num_trees} by \code{length(forest_inds)},
+where \code{num_obs = nrow(covariates)}, \code{num_trees} is the number of trees in each requested forest of \code{model_object},
+and each column contains the tree-major leaf indices for one requested forest draw.
 
 \code{computeForestLeafVariances} returns a vector of size \code{length(forest_inds)} with the leaf scale parameter for each requested forest.
 
@@ -90,8 +91,8 @@ X <- matrix(runif(10*100), ncol = 10)
 y <- -5 + 10*(X[,1] > 0.5) + rnorm(100)
 bart_model <- bart(X, y, num_gfr=0, num_mcmc=10)
 leaf_indices <- computeForestLeafIndices(bart_model, X, "mean")
-leaf_indices <- computeForestLeafIndices(bart_model, X, "mean", 0)
-leaf_indices <- computeForestLeafIndices(bart_model, X, "mean", c(1,3,9))
+leaf_indices <- computeForestLeafIndices(bart_model, X, "mean", forest_inds = 0)
+leaf_indices <- computeForestLeafIndices(bart_model, X, "mean", forest_inds = c(1,3,9))
 leaf_variances <- computeForestLeafVariances(bart_model, "mean")
 leaf_variances <- computeForestLeafVariances(bart_model, "mean", 0)
 leaf_variances <- computeForestLeafVariances(bart_model, "mean", c(1,3,5))

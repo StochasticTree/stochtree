@@ -83,6 +83,9 @@ class TreeEnsemble {
    * \param ensemble Reference to another `TreeEnsemble` that will be merged into the current ensemble
    */
   void MergeForest(TreeEnsemble& ensemble) {
+    if (&ensemble == this) {
+      Log::Fatal("Cannot merge a TreeEnsemble into itself");
+    }
     // Unpack ensemble configurations
     int old_num_trees = num_trees_;
     num_trees_ += ensemble.num_trees_;
@@ -132,6 +135,7 @@ class TreeEnsemble {
    * \return Tree* 
    */
   inline Tree* GetTree(int i) {
+    CheckValidTreeIndex(i);
     return trees_[i].get();
   }
 
@@ -151,6 +155,7 @@ class TreeEnsemble {
    * \param i Index (0-based) of the tree to be reset
    */
   inline void ResetTree(int i) {
+    CheckValidTreeIndex(i);
     trees_[i].reset(new Tree());
   }
 
@@ -161,6 +166,7 @@ class TreeEnsemble {
    * \param i Index (0-based) of the tree to be reset
    */
   inline void ResetInitTree(int i) {
+    CheckValidTreeIndex(i);
     trees_[i].reset(new Tree());
     trees_[i]->Init(output_dimension_, is_exponentiated_);
   }
@@ -172,6 +178,7 @@ class TreeEnsemble {
    * \param tree Pointer to tree used to clone tree `i`
    */
   inline void CloneFromExistingTree(int i, Tree* tree) {
+    CheckValidTreeIndex(i);
     return trees_[i]->CloneFromTree(tree);
   }
 
@@ -235,6 +242,7 @@ class TreeEnsemble {
 
   inline void PredictInplace(Eigen::MatrixXd& covariates, Eigen::MatrixXd& basis, std::vector<double> &output, 
                              int tree_begin, int tree_end, data_size_t offset = 0) {
+    CheckValidTreeRange(tree_begin, tree_end);
     double pred;
     CHECK_EQ(covariates.rows(), basis.rows());
     CHECK_EQ(output_dimension_, trees_[0]->OutputDimension());
@@ -263,6 +271,7 @@ class TreeEnsemble {
   }
 
   inline void PredictInplace(Eigen::MatrixXd& covariates, std::vector<double> &output, int tree_begin, int tree_end, data_size_t offset = 0) {
+    CheckValidTreeRange(tree_begin, tree_end);
     double pred;
     data_size_t n = covariates.rows();
     data_size_t total_output_size = n;
@@ -287,6 +296,7 @@ class TreeEnsemble {
 
   inline void PredictRawInplace(ForestDataset& dataset, std::vector<double> &output, 
                              int tree_begin, int tree_end, data_size_t offset = 0) {
+    CheckValidTreeRange(tree_begin, tree_end);
     double pred;
     Eigen::MatrixXd covariates = dataset.GetCovariates();
     CHECK_EQ(output_dimension_, trees_[0]->OutputDimension());
@@ -341,6 +351,7 @@ class TreeEnsemble {
   }
 
   inline int32_t TreeMaxDepth(int tree_num) {
+    CheckValidTreeIndex(tree_num);
     return trees_[tree_num]->MaxLeafDepth();
   }
 
@@ -554,6 +565,19 @@ class TreeEnsemble {
   }
 
  private:
+  void CheckValidTreeIndex(int i) const {
+    if (i < 0 || i >= static_cast<int>(trees_.size())) {
+      Log::Fatal("Tree index %d out of range [0, %d)", i, static_cast<int>(trees_.size()));
+    }
+  }
+
+  void CheckValidTreeRange(int tree_begin, int tree_end) const {
+    int n_trees = static_cast<int>(trees_.size());
+    if (tree_begin < 0 || tree_begin > tree_end || tree_end > n_trees) {
+      Log::Fatal("Tree range [%d, %d) out of range [0, %d]", tree_begin, tree_end, n_trees);
+    }
+  }
+
   std::vector<std::unique_ptr<Tree>> trees_;
   int num_trees_;
   int output_dimension_;

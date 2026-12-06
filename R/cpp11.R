@@ -416,8 +416,8 @@ add_sample_forest_container_cpp <- function(forest_samples) {
   invisible(.Call(`_stochtree_add_sample_forest_container_cpp`, forest_samples))
 }
 
-set_leaf_value_forest_container_cpp <- function(forest_samples, leaf_value) {
-  invisible(.Call(`_stochtree_set_leaf_value_forest_container_cpp`, forest_samples, leaf_value))
+set_leaf_value_forest_container_cpp <- function(forest_samples, forest_num, leaf_value) {
+  invisible(.Call(`_stochtree_set_leaf_value_forest_container_cpp`, forest_samples, forest_num, leaf_value))
 }
 
 add_sample_value_forest_container_cpp <- function(forest_samples, leaf_value) {
@@ -456,8 +456,8 @@ get_granular_split_count_array_forest_container_cpp <- function(forest_samples, 
   .Call(`_stochtree_get_granular_split_count_array_forest_container_cpp`, forest_samples, num_features)
 }
 
-set_leaf_vector_forest_container_cpp <- function(forest_samples, leaf_vector) {
-  invisible(.Call(`_stochtree_set_leaf_vector_forest_container_cpp`, forest_samples, leaf_vector))
+set_leaf_vector_forest_container_cpp <- function(forest_samples, forest_num, leaf_vector) {
+  invisible(.Call(`_stochtree_set_leaf_vector_forest_container_cpp`, forest_samples, forest_num, leaf_vector))
 }
 
 is_leaf_node_forest_container_cpp <- function(forest_samples, forest_num, tree_num, node_id) {
