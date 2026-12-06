@@ -135,7 +135,11 @@ class StochTreeBARTRegressor(RegressorMixin, BaseEstimator):
             )
         if rfx_group_ids is not None:
             rfx_group_ids = check_array(
-                rfx_group_ids, force_writeable=True, order="C", copy=True
+                rfx_group_ids,
+                ensure_2d=False,
+                force_writeable=True,
+                order="C",
+                copy=True,
             )
         if rfx_basis is not None:
             rfx_basis = check_array(
@@ -212,7 +216,11 @@ class StochTreeBARTRegressor(RegressorMixin, BaseEstimator):
             )
         if rfx_group_ids is not None:
             rfx_group_ids = check_array(
-                rfx_group_ids, force_writeable=True, order="C", copy=True
+                rfx_group_ids,
+                ensure_2d=False,
+                force_writeable=True,
+                order="C",
+                copy=True,
             )
         if rfx_basis is not None:
             rfx_basis = check_array(
@@ -425,7 +433,11 @@ class StochTreeBARTBinaryClassifier(ClassifierMixin, BaseEstimator):
             )
         if rfx_group_ids is not None:
             rfx_group_ids = check_array(
-                rfx_group_ids, force_writeable=True, order="C", copy=True
+                rfx_group_ids,
+                ensure_2d=False,
+                force_writeable=True,
+                order="C",
+                copy=True,
             )
         if rfx_basis is not None:
             rfx_basis = check_array(
@@ -501,7 +513,11 @@ class StochTreeBARTBinaryClassifier(ClassifierMixin, BaseEstimator):
             )
         if rfx_group_ids is not None:
             rfx_group_ids = check_array(
-                rfx_group_ids, force_writeable=True, order="C", copy=True
+                rfx_group_ids,
+                ensure_2d=False,
+                force_writeable=True,
+                order="C",
+                copy=True,
             )
         if rfx_basis is not None:
             rfx_basis = check_array(
