@@ -181,10 +181,10 @@ NULL
 #' @param random_effects_params (Optional) A list of random effects model parameters, each of which has a default value processed internally, so this argument list is optional.
 #'
 #'   - `model_spec` Specification of the random effects model. Options are "custom", "intercept_only", and "intercept_plus_treatment". If "custom" is specified, then a user-provided basis must be passed through `rfx_basis_train`. If "intercept_only" is specified, a random effects basis of all ones will be dispatched internally at sampling and prediction time. If "intercept_plus_treatment" is specified, a random effects basis that combines an "intercept" basis of all ones with the treatment variable (`Z_train`) will be dispatched internally at sampling and prediction time. Default: "custom". If either "intercept_only" or "intercept_plus_treatment" is specified, `rfx_basis_train` and `rfx_basis_test` (if provided) will be ignored.
-#'   - `working_parameter_prior_mean` Prior mean for the random effects "working parameter". Default: `NULL`. Must be a vector whose dimension matches the number of random effects bases, or a scalar value that will be expanded to a vector.
-#'   - `group_parameters_prior_mean` Prior mean for the random effects "group parameters." Default: `NULL`. Must be a vector whose dimension matches the number of random effects bases, or a scalar value that will be expanded to a vector.
+#'   - `working_parameter_prior_mean` Starting value for the random effects "working parameter" in the sampler (its prior mean is zero). Default: `NULL` (initialized at zero). Must be a vector whose dimension matches the number of random effects bases, or a scalar value that will be expanded to a vector.
+#'   - `group_parameter_prior_mean` Deprecated and ignored; the random effects "group parameters" have a zero-mean prior and are initialized at zero. Default: `NULL`.
 #'   - `working_parameter_prior_cov` Prior covariance matrix for the random effects "working parameter." Default: `NULL`. Must be a square matrix whose dimension matches the number of random effects bases, or a scalar value that will be expanded to a diagonal matrix.
-#'   - `group_parameter_prior_cov` Prior covariance matrix for the random effects "group parameters." Default: `NULL`. Must be a square matrix whose dimension matches the number of random effects bases, or a scalar value that will be expanded to a diagonal matrix.
+#'   - `group_parameter_prior_cov` Starting value for the diagonal covariance matrix of the random effects "group parameters" (whose diagonal entries are sampled under independent inverse-gamma priors controlled by `variance_prior_shape` and `variance_prior_scale`). Default: `NULL` (initialized to the identity matrix). Must be a diagonal square matrix whose dimension matches the number of random effects bases, or a scalar value that will be expanded to a diagonal matrix.
 #'   - `variance_prior_shape` Shape parameter for the inverse gamma prior on the variance of the random effects "group parameter." Default: `1`.
 #'   - `variance_prior_scale` Scale parameter for the inverse gamma prior on the variance of the random effects "group parameter." Default: `1`.
 #'
@@ -1125,20 +1125,22 @@ bcf <- function(
   if (nrow(X_train) != length(y_train)) {
     stop("X_train and y_train must have the same number of observations")
   }
-  if (
-    (!is.null(rfx_basis_test)) &&
-      (ncol(rfx_basis_test) != ncol(rfx_basis_train))
-  ) {
-    stop(
-      "rfx_basis_train and rfx_basis_test must have the same number of columns"
-    )
-  }
-  if (!is.null(rfx_group_ids_train)) {
-    if (!is.null(rfx_group_ids_test)) {
-      if ((!is.null(rfx_basis_train)) && (is.null(rfx_basis_test))) {
-        stop(
-          "rfx_basis_train is provided but rfx_basis_test is not provided"
-        )
+  if (rfx_model_spec == "custom") {
+    if (
+      (!is.null(rfx_basis_test)) &&
+        (ncol(rfx_basis_test) != ncol(rfx_basis_train))
+    ) {
+      stop(
+        "rfx_basis_train and rfx_basis_test must have the same number of columns"
+      )
+    }
+    if (!is.null(rfx_group_ids_train)) {
+      if (!is.null(rfx_group_ids_test)) {
+        if ((!is.null(rfx_basis_train)) && (is.null(rfx_basis_test))) {
+          stop(
+            "rfx_basis_train is provided but rfx_basis_test is not provided"
+          )
+        }
       }
     }
   }
@@ -1202,7 +1204,14 @@ bcf <- function(
         rfx_model_spec <- "intercept_only"
       }
     }
-    if (is.null(rfx_basis_train)) {
+    if (rfx_model_spec != "custom") {
+      if (!is.null(rfx_basis_train)) {
+        warning(paste0(
+          "rfx_basis_train is ignored when rfx_model_spec = '",
+          rfx_model_spec,
+          "'"
+        ))
+      }
       if (rfx_model_spec == "intercept_only") {
         rfx_basis_train <- matrix(
           rep(1, nrow(X_train)),
@@ -1236,12 +1245,22 @@ bcf <- function(
         )
       }
     } else if (rfx_model_spec == "intercept_only") {
+      if (!is.null(rfx_basis_test)) {
+        warning(
+          "rfx_basis_test is ignored when rfx_model_spec = 'intercept_only'"
+        )
+      }
       rfx_basis_test <- matrix(
         rep(1, nrow(X_test)),
         nrow = nrow(X_test),
         ncol = 1
       )
     } else if (rfx_model_spec == "intercept_plus_treatment") {
+      if (!is.null(rfx_basis_test)) {
+        warning(
+          "rfx_basis_test is ignored when rfx_model_spec = 'intercept_plus_treatment'"
+        )
+      }
       rfx_basis_test <- cbind(
         rep(1, nrow(X_test)),
         Z_test
@@ -1693,19 +1712,12 @@ bcf <- function(
       )
     }
 
-    if (is.null(rfx_group_parameter_prior_mean)) {
-      xi_init <- matrix(
-        rep(alpha_init, num_rfx_groups),
-        num_rfx_components,
-        num_rfx_groups
-      )
-    } else {
-      xi_init <- expand_dims_2d(
-        rfx_group_parameter_prior_mean,
-        num_rfx_components,
-        num_rfx_groups
+    if (!is.null(rfx_group_parameter_prior_mean)) {
+      warning(
+        "`group_parameter_prior_mean` is deprecated and has no effect; group parameters are initialized at zero under a zero-mean prior."
       )
     }
+    xi_init <- matrix(0, num_rfx_components, num_rfx_groups)
 
     if (is.null(rfx_working_parameter_prior_cov)) {
       sigma_alpha_init <- diag(1, num_rfx_components, num_rfx_components)
@@ -1723,6 +1735,12 @@ bcf <- function(
         rfx_group_parameter_prior_cov,
         num_rfx_components
       )
+      if (
+        any(is.na(sigma_xi_init)) ||
+          any(sigma_xi_init[row(sigma_xi_init) != col(sigma_xi_init)] != 0)
+      ) {
+        stop("group_parameter_prior_cov must be a diagonal matrix")
+      }
     }
 
     sigma_xi_shape <- rfx_variance_prior_shape
@@ -3530,7 +3548,7 @@ bcf <- function(
 #' @param rfx_group_ids (Optional) Test set group labels used for an additive random effects model.
 #' We do not currently support (but plan to in the near future), test set evaluation for group labels
 #' that were not in the training set.
-#' @param rfx_basis (Optional) Test set basis for "random-slope" regression in additive random effects model. If the model was sampled with a random effects `model_spec` of "intercept_only" or "intercept_plus_treatment", this is optional, but if it is provided, it will be used.
+#' @param rfx_basis (Optional) Test set basis for "random-slope" regression in additive random effects model. Required when `rfx_model_spec` is `"custom"`; ignored if `rfx_model_spec` is `"intercept_only"` or `"intercept_plus_treatment"`.
 #' @param type (Optional) Type of prediction to return. Options are "mean", which averages the predictions from every draw of a BCF model, and "posterior", which returns the entire matrix of posterior predictions. Default: "posterior".
 #' @param terms (Optional) Which model terms to include in the prediction. Options include `"y_hat"`, `"prognostic_function"`, `"mu"`, `"cate"`, `"tau"`, `"rfx"`, `"variance_forest"`, or `"all"`.
 #'
@@ -3781,7 +3799,11 @@ predict.bcfmodel <- function(
       stop("Random effects basis (rfx_basis) must be provided for this model")
     }
   }
-  if ((object$model_params$num_rfx_basis > 0) && (!is.null(rfx_basis))) {
+  if (
+    (object$model_params$rfx_model_spec == "custom") &&
+      (object$model_params$num_rfx_basis > 0) &&
+      (!is.null(rfx_basis))
+  ) {
     if (ncol(rfx_basis) != object$model_params$num_rfx_basis) {
       stop(
         "Random effects basis has a different dimension than the basis used to train this model"
@@ -3827,24 +3849,26 @@ predict.bcfmodel <- function(
         )
       }
     } else if (object$model_params$rfx_model_spec == "intercept_only") {
-      # Only construct a basis if user-provided basis missing
-      if (is.null(rfx_basis)) {
-        rfx_basis <- matrix(
-          rep(1, nrow(X)),
-          nrow = nrow(X),
-          ncol = 1
-        )
+      if (!is.null(rfx_basis)) {
+        warning("rfx_basis is ignored when rfx_model_spec = 'intercept_only'")
       }
+      rfx_basis <- matrix(
+        rep(1, nrow(X)),
+        nrow = nrow(X),
+        ncol = 1
+      )
     } else if (
       object$model_params$rfx_model_spec == "intercept_plus_treatment"
     ) {
-      # Only construct a basis if user-provided basis missing
-      if (is.null(rfx_basis)) {
-        rfx_basis <- cbind(
-          rep(1, nrow(X)),
-          Z
+      if (!is.null(rfx_basis)) {
+        warning(
+          "rfx_basis is ignored when rfx_model_spec = 'intercept_plus_treatment'"
         )
       }
+      rfx_basis <- cbind(
+        rep(1, nrow(X)),
+        Z
+      )
     }
   }
 

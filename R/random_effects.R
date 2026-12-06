@@ -502,6 +502,9 @@ RandomEffectsModel <- R6::R6Class(
       stopifnot(is.matrix(value))
       stopifnot(nrow(value) == self$num_components)
       stopifnot(ncol(value) == self$num_components)
+      if (any(is.na(value)) || any(value[row(value) != col(value)] != 0)) {
+        stop("group_parameter_prior_cov must be a diagonal matrix")
+      }
       rfx_model_set_group_parameter_covariance_cpp(
         self$rfx_model_ptr,
         value

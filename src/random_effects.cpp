@@ -294,6 +294,7 @@ void RandomEffectsContainer::Predict(RandomEffectsDataset& dataset, LabelMapper&
   Eigen::MatrixXd X = dataset.GetBasis();
   std::vector<int32_t> group_labels = dataset.GetGroupLabels();
   CHECK_EQ(X.rows(), group_labels.size());
+  CHECK_EQ(X.cols(), num_components_);
   int n = X.rows();
   CHECK_EQ(n*num_samples_, output.size());
   std::int32_t group_ind;

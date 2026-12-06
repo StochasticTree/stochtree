@@ -1167,3 +1167,304 @@ class TestRandomEffects:
         rfx_unseen_ds.add_basis(np.ones((5, 1)))
         with pytest.raises(RuntimeError):
             rfx_model.predict(rfx_unseen_ds, rfx_tracker)
+
+    def test_int64_group_ids_bounds_validation(self):
+        import json
+        import pytest
+
+        n = 30
+        idx = np.arange(1, n + 1, dtype=float)
+        X = np.column_stack([np.sin(idx), np.cos(idx)])
+        Z = (idx % 2 == 0).astype(float)
+        pi = np.full(n, 0.5)
+        y = np.repeat([-2.0, 0.0, 2.0], 10) + 0.5 * Z + 0.1 * np.sin(3.0 * idx)
+
+        # Out-of-int32-range group IDs (positive overflow, 2^32 wrap collision, negative overflow, uint64)
+        bad_arrays = [
+            np.tile(np.array([1, 2, 3_000_000_000], dtype=np.int64), 10),
+            np.tile(np.array([1, 2, 2 + (1 << 32)], dtype=np.int64), 10),
+            np.tile(np.array([0, 1, -(1 << 31) - 1], dtype=np.int64), 10),
+            np.tile(np.array([0, 1, 1 << 31], dtype=np.uint64), 10),
+        ]
+        for bad_groups in bad_arrays:
+            with pytest.raises(ValueError, match="32-bit signed integer"):
+                BARTModel().sample(
+                    X_train=X,
+                    y_train=y,
+                    rfx_group_ids_train=bad_groups,
+                    num_gfr=0,
+                    num_burnin=0,
+                    num_mcmc=2,
+                    random_effects_params={"model_spec": "intercept_only"},
+                )
+            with pytest.raises(ValueError, match="32-bit signed integer"):
+                BCFModel().sample(
+                    X_train=X,
+                    Z_train=Z,
+                    y_train=y,
+                    propensity_train=pi,
+                    rfx_group_ids_train=bad_groups,
+                    num_gfr=0,
+                    num_burnin=0,
+                    num_mcmc=2,
+                    general_params={"propensity_covariate": "none"},
+                    random_effects_params={"model_spec": "intercept_only"},
+                )
+            ds = RandomEffectsDataset()
+            with pytest.raises(ValueError, match="32-bit signed integer"):
+                ds.add_group_labels(bad_groups)
+            with pytest.raises(ValueError, match="32-bit signed integer"):
+                ds.rfx_dataset_cpp.AddGroupLabels(bad_groups, n)
+            with pytest.raises(ValueError, match="32-bit signed integer"):
+                RandomEffectsTracker(bad_groups)
+
+        # Valid int64 labels at int32 boundaries and (n, 1) 2D arrays work cleanly
+        boundary_groups = np.repeat(
+            np.array([-(1 << 31), 0, (1 << 31) - 1], dtype=np.int64), 10
+        )
+        m = BARTModel()
+        m.sample(
+            X_train=X,
+            y_train=y,
+            rfx_group_ids_train=boundary_groups.reshape(-1, 1),
+            num_gfr=2,
+            num_burnin=0,
+            num_mcmc=3,
+            general_params={"random_seed": 7},
+            random_effects_params={"model_spec": "intercept_only"},
+        )
+        assert json.loads(m.to_json())["random_effects"]["random_effect_label_mapper_0"][
+            "keys"
+        ] == [-(1 << 31), 0, (1 << 31) - 1]
+        preds_1d = m.predict(X=X, rfx_group_ids=boundary_groups, terms="y_hat")
+        preds_2d = m.predict(
+            X=X, rfx_group_ids=boundary_groups.reshape(-1, 1), terms="y_hat"
+        )
+        np.testing.assert_allclose(preds_1d, m.y_hat_train)
+        np.testing.assert_allclose(preds_2d, m.y_hat_train)
+
+        # Out-of-range predict / mapper calls also raise ValueError (not false wrap match)
+        with pytest.raises(ValueError, match="32-bit signed integer"):
+            m.predict(
+                X=X[:2],
+                rfx_group_ids=np.array([0, 1 << 32], dtype=np.int64),
+                terms="rfx",
+            )
+        with pytest.raises(ValueError, match="32-bit signed integer"):
+            m.rfx_container.map_group_id_to_array_index(1 << 32)
+        with pytest.raises(ValueError, match="32-bit signed integer"):
+            m.rfx_container.map_group_ids_to_array_indices(
+                np.array([0, 1 << 32], dtype=np.int64)
+            )
+
+    def test_model_spec_ignores_user_rfx_basis(self):
+        import warnings
+        import pytest
+
+        rng = np.random.default_rng(12)
+        n = 60
+        X = rng.uniform(0.0, 1.0, size=(n, 3))
+        Z = (np.arange(n) % 2).astype(float)
+        pi = np.full(n, 0.5)
+        group = np.repeat(np.arange(4, dtype=int), n // 4)
+        extra_basis = rng.standard_normal((n, 2))
+        slopes = np.array([-2.0, -1.0, 1.0, 2.0])
+        y = X[:, 0] + 0.5 * Z + slopes[group] * extra_basis[:, 0] + 0.1 * rng.standard_normal(n)
+
+        X_tr, X_te = X[:48], X[48:]
+        Z_tr, Z_te = Z[:48], Z[48:]
+        pi_tr, pi_te = pi[:48], pi[48:]
+        y_tr = y[:48]
+        g_tr, g_te = group[:48], group[48:]
+        b_tr, b_te = extra_basis[:48], extra_basis[48:]
+
+        # 1. BARTModel with model_spec="intercept_only"
+        bart_ref = BARTModel()
+        bart_ref.sample(
+            X_train=X_tr,
+            y_train=y_tr,
+            X_test=X_te,
+            rfx_group_ids_train=g_tr,
+            rfx_group_ids_test=g_te,
+            num_gfr=2,
+            num_burnin=0,
+            num_mcmc=4,
+            general_params={"random_seed": 21},
+            random_effects_params={"model_spec": "intercept_only"},
+        )
+        bart_with_basis = BARTModel()
+        with pytest.warns(UserWarning, match="rfx_basis_train is ignored"):
+            bart_with_basis.sample(
+                X_train=X_tr,
+                y_train=y_tr,
+                X_test=X_te,
+                rfx_group_ids_train=g_tr,
+                rfx_group_ids_test=g_te,
+                rfx_basis_train=b_tr,
+                rfx_basis_test=b_te,
+                num_gfr=2,
+                num_burnin=0,
+                num_mcmc=4,
+                general_params={"random_seed": 21},
+                random_effects_params={"model_spec": "intercept_only"},
+            )
+        np.testing.assert_allclose(bart_with_basis.y_hat_train, bart_ref.y_hat_train)
+        np.testing.assert_allclose(bart_with_basis.y_hat_test, bart_ref.y_hat_test)
+        np.testing.assert_allclose(
+            bart_with_basis.predict(X=X_tr, rfx_group_ids=g_tr, terms="y_hat"),
+            bart_ref.y_hat_train,
+        )
+        with pytest.warns(UserWarning, match="rfx_basis is ignored"):
+            pred_ignored = bart_with_basis.predict(
+                X=X_tr, rfx_group_ids=g_tr, rfx_basis=b_tr, terms="y_hat"
+            )
+        np.testing.assert_allclose(pred_ignored, bart_ref.y_hat_train)
+
+        # 2. BCFModel with model_spec="intercept_only" and "intercept_plus_treatment"
+        for spec in ("intercept_only", "intercept_plus_treatment"):
+            bcf_ref = BCFModel()
+            bcf_ref.sample(
+                X_train=X_tr,
+                Z_train=Z_tr,
+                y_train=y_tr,
+                propensity_train=pi_tr,
+                X_test=X_te,
+                Z_test=Z_te,
+                propensity_test=pi_te,
+                rfx_group_ids_train=g_tr,
+                rfx_group_ids_test=g_te,
+                num_gfr=2,
+                num_burnin=0,
+                num_mcmc=4,
+                general_params={"random_seed": 33, "propensity_covariate": "none"},
+                random_effects_params={"model_spec": spec},
+            )
+            bcf_with_basis = BCFModel()
+            with warnings.catch_warnings(record=True) as caught:
+                warnings.simplefilter("always")
+                bcf_with_basis.sample(
+                    X_train=X_tr,
+                    Z_train=Z_tr,
+                    y_train=y_tr,
+                    propensity_train=pi_tr,
+                    X_test=X_te,
+                    Z_test=Z_te,
+                    propensity_test=pi_te,
+                    rfx_group_ids_train=g_tr,
+                    rfx_group_ids_test=g_te,
+                    rfx_basis_train=b_tr[:, :1],
+                    rfx_basis_test=b_te[:, :1],
+                    num_gfr=2,
+                    num_burnin=0,
+                    num_mcmc=4,
+                    general_params={"random_seed": 33, "propensity_covariate": "none"},
+                    random_effects_params={"model_spec": spec},
+                )
+            assert any("rfx_basis_train is ignored" in str(w.message) for w in caught)
+            np.testing.assert_allclose(bcf_with_basis.y_hat_train, bcf_ref.y_hat_train)
+            np.testing.assert_allclose(bcf_with_basis.y_hat_test, bcf_ref.y_hat_test)
+            np.testing.assert_allclose(
+                bcf_with_basis.predict(
+                    X=X_tr, Z=Z_tr, propensity=pi_tr, rfx_group_ids=g_tr, terms="y_hat"
+                ),
+                bcf_ref.y_hat_train,
+            )
+            with pytest.warns(UserWarning, match="rfx_basis is ignored"):
+                bcf_pred_ignored = bcf_with_basis.predict(
+                    X=X_tr,
+                    Z=Z_tr,
+                    propensity=pi_tr,
+                    rfx_group_ids=g_tr,
+                    rfx_basis=b_tr,
+                    terms="y_hat",
+                )
+            np.testing.assert_allclose(bcf_pred_ignored, bcf_ref.y_hat_train)
+
+    def test_rfx_prior_parameters_validation_and_zero_init(self):
+        import pytest
+
+        rng = np.random.default_rng(19)
+        n = 60
+        X = rng.uniform(0.0, 1.0, size=(n, 2))
+        Z = (np.arange(n) % 2).astype(float)
+        pi = np.full(n, 0.5)
+        group = np.repeat(np.arange(3, dtype=int), n // 3)
+        basis = np.column_stack([np.ones(n), rng.standard_normal(n)])
+        y = 0.5 * X[:, 0] + 1.2 * Z + 0.2 * rng.standard_normal(n)
+
+        non_diag_cov = np.array([[2.0, 0.5], [0.5, 3.0]])
+        diag_cov = np.diag([2.0, 3.0])
+
+        # 1. Non-diagonal group_parameter_prior_cov rejected across BART, BCF, and low-level model
+        with pytest.raises(ValueError, match="diagonal"):
+            BARTModel().sample(
+                X_train=X,
+                y_train=y,
+                rfx_group_ids_train=group,
+                rfx_basis_train=basis,
+                num_gfr=0,
+                num_burnin=0,
+                num_mcmc=2,
+                random_effects_params={"group_parameter_prior_cov": non_diag_cov},
+            )
+        for spec_kwargs in (
+            {"rfx_basis_train": basis, "random_effects_params": {"model_spec": "custom", "group_parameter_prior_cov": non_diag_cov}},
+            {"random_effects_params": {"model_spec": "intercept_plus_treatment", "group_parameter_prior_cov": non_diag_cov}},
+        ):
+            with pytest.raises(ValueError, match="diagonal"):
+                BCFModel().sample(
+                    X_train=X,
+                    Z_train=Z,
+                    y_train=y,
+                    propensity_train=pi,
+                    rfx_group_ids_train=group,
+                    num_gfr=0,
+                    num_burnin=0,
+                    num_mcmc=2,
+                    general_params={"propensity_covariate": "none"},
+                    **spec_kwargs,
+                )
+        low_level_model = RandomEffectsModel(2, 3)
+        with pytest.raises(ValueError, match="diagonal"):
+            low_level_model.set_group_parameter_covariance(non_diag_cov)
+        low_level_model.set_group_parameter_covariance(diag_cov)
+
+        # 2. Deprecated group_parameter_prior_mean warns and has no effect; xi_init starts at 0
+        bcf_base = BCFModel()
+        bcf_base.sample(
+            X_train=X,
+            Z_train=Z,
+            y_train=y,
+            propensity_train=pi,
+            rfx_group_ids_train=group,
+            rfx_basis_train=basis,
+            num_gfr=0,
+            num_burnin=0,
+            num_mcmc=4,
+            general_params={"random_seed": 41, "propensity_covariate": "none"},
+            random_effects_params={
+                "working_parameter_prior_mean": np.array([5.0, 5.0]),
+                "group_parameter_prior_cov": diag_cov,
+            },
+        )
+        bcf_depr = BCFModel()
+        with pytest.warns(DeprecationWarning, match="group_parameter_prior_mean"):
+            bcf_depr.sample(
+                X_train=X,
+                Z_train=Z,
+                y_train=y,
+                propensity_train=pi,
+                rfx_group_ids_train=group,
+                rfx_basis_train=basis,
+                num_gfr=0,
+                num_burnin=0,
+                num_mcmc=4,
+                general_params={"random_seed": 41, "propensity_covariate": "none"},
+                random_effects_params={
+                    "working_parameter_prior_mean": np.array([5.0, 5.0]),
+                    "group_parameter_prior_mean": np.array([10.0, -10.0]),
+                    "group_parameter_prior_cov": diag_cov,
+                },
+            )
+        np.testing.assert_allclose(bcf_depr.y_hat_train, bcf_base.y_hat_train)
+        np.testing.assert_allclose(bcf_depr.tau_hat_train, bcf_base.tau_hat_train)
