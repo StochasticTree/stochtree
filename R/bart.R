@@ -123,7 +123,7 @@ NULL
 #'   - `beta` Exponent that decreases split probabilities for nodes of depth > 0 in the mean model. Tree split prior combines `alpha` and `beta` via `alpha*(1+node_depth)^-beta`. Default: `2`.
 #'   - `min_samples_leaf` Minimum allowable size of a leaf, in terms of training samples, in the mean model. Default: `5`.
 #'   - `max_depth` Maximum depth of any tree in the ensemble in the mean model. Default: `10`. Can be overridden with ``-1`` which does not enforce any depth limits on trees.
-#'   - `sample_sigma2_leaf` Whether or not to update the leaf scale variance parameter based on `IG(sigma2_leaf_shape, sigma2_leaf_scale)`. Cannot (currently) be set to true if `ncol(leaf_basis_train)>1`. Default: `FALSE`.
+#'   - `sample_sigma2_leaf` Whether or not to update the leaf scale variance parameter based on `IG(sigma2_leaf_shape, sigma2_leaf_scale)`. Cannot (currently) be set to true if `ncol(leaf_basis_train)>1`. Default: `TRUE`.
 #'   - `sigma2_leaf_init` Starting value of leaf node scale parameter. Calibrated internally as `1/num_trees` if not set here.
 #'   - `sigma2_leaf_shape` Shape parameter in the `IG(sigma2_leaf_shape, sigma2_leaf_scale)` leaf node parameter variance model. Default: `3`.
 #'   - `sigma2_leaf_scale` Scale parameter in the `IG(sigma2_leaf_shape, sigma2_leaf_scale)` leaf node parameter variance model. Calibrated internally as `0.5 * var(y_train) / num_trees` for continuous outcomes (`0.5 / num_trees` when `standardize = TRUE`) and `1 / num_trees` for binary probit outcomes if not set here.
@@ -1601,7 +1601,7 @@ bart <- function(
   # Delete GFR samples from these containers after the fact if desired
   # num_retained_samples <- ifelse(keep_gfr, num_gfr, 0) + ifelse(keep_burnin, num_burnin, 0) + num_mcmc
   num_retained_samples <- num_gfr +
-    ifelse(keep_burnin, num_burnin, 0) +
+    ifelse(keep_burnin, num_burnin * num_chains, 0) +
     num_mcmc * num_chains
   if (sample_sigma2_global) {
     global_var_samples <- rep(NA, num_retained_samples)
@@ -2381,7 +2381,8 @@ bart <- function(
     }
     if (include_mean_forest) {
       mean_forest_pred_train <- mean_forest_pred_train[,
-        (num_gfr + 1):ncol(mean_forest_pred_train)
+        (num_gfr + 1):ncol(mean_forest_pred_train),
+        drop = FALSE
       ]
       if (link_is_cloglog) {
         cloglog_cutpoint_samples <- cloglog_cutpoint_samples[,
@@ -2392,7 +2393,8 @@ bart <- function(
     }
     if (include_variance_forest) {
       variance_forest_pred_train <- variance_forest_pred_train[,
-        (num_gfr + 1):ncol(variance_forest_pred_train)
+        (num_gfr + 1):ncol(variance_forest_pred_train),
+        drop = FALSE
       ]
     }
     if (sample_sigma2_global) {
@@ -2437,7 +2439,11 @@ bart <- function(
       rfx_basis_train
     ) *
       y_std_train
-    y_hat_train <- y_hat_train + rfx_preds_train
+    if (include_mean_forest) {
+      y_hat_train <- y_hat_train + rfx_preds_train
+    } else {
+      y_hat_train <- y_bar_train + rfx_preds_train
+    }
   }
   if ((has_rfx_test) && (has_test)) {
     rfx_preds_test <- rfx_samples$predict(
@@ -2445,7 +2451,11 @@ bart <- function(
       rfx_basis_test
     ) *
       y_std_train
-    y_hat_test <- y_hat_test + rfx_preds_test
+    if (include_mean_forest) {
+      y_hat_test <- y_hat_test + rfx_preds_test
+    } else {
+      y_hat_test <- y_bar_train + rfx_preds_test
+    }
   }
 
   # Global error variance
@@ -2461,15 +2471,18 @@ bart <- function(
   # Rescale variance forest prediction by global sigma2 (sampled or constant)
   if (include_variance_forest) {
     if (sample_sigma2_global) {
-      sigma2_x_hat_train <- sapply(1:num_retained_samples, function(i) {
-        sigma2_x_hat_train[, i] * sigma2_global_samples[i]
-      })
+      sigma2_x_hat_train <- sweep(
+        sigma2_x_hat_train,
+        2,
+        sigma2_global_samples,
+        "*"
+      )
       if (has_test) {
-        sigma2_x_hat_test <- sapply(
-          1:num_retained_samples,
-          function(i) {
-            sigma2_x_hat_test[, i] * sigma2_global_samples[i]
-          }
+        sigma2_x_hat_test <- sweep(
+          sigma2_x_hat_test,
+          2,
+          sigma2_global_samples,
+          "*"
         )
       }
     } else {
@@ -2542,12 +2555,14 @@ bart <- function(
   )
   if (include_mean_forest) {
     result[["mean_forests"]] = forest_samples_mean
+    if (link_is_cloglog && !outcome_is_binary) {
+      result[["cloglog_cutpoint_samples"]] = cloglog_cutpoint_samples
+    }
+  }
+  if (include_mean_forest || has_rfx) {
     result[["y_hat_train"]] = y_hat_train
     if (has_test) {
       result[["y_hat_test"]] = y_hat_test
-    }
-    if (link_is_cloglog && !outcome_is_binary) {
-      result[["cloglog_cutpoint_samples"]] = cloglog_cutpoint_samples
     }
   }
   if (include_variance_forest) {
@@ -2851,9 +2866,12 @@ predict.bartmodel <- function(
   if (predict_variance_forest) {
     if (object$model_params$sample_sigma2_global) {
       sigma2_global_samples <- object$sigma2_global_samples
-      variance_forest_predictions <- sapply(1:num_samples, function(i) {
-        s_x_raw[, i] * sigma2_global_samples[i]
-      })
+      variance_forest_predictions <- sweep(
+        s_x_raw,
+        2,
+        sigma2_global_samples,
+        "*"
+      )
     } else {
       variance_forest_predictions <- s_x_raw * sigma2_init * y_std * y_std
     }
@@ -2912,7 +2930,11 @@ predict.bartmodel <- function(
 
       # Intercept-only model, so the random effect prediction is simply the
       # value of the respective group's intercept coefficient for each observation
-      rfx_predictions = rfx_predictions_raw[, 1, ]
+      rfx_predictions <- matrix(
+        rfx_predictions_raw[, 1, ],
+        nrow = nrow(X),
+        ncol = object$model_params$num_samples
+      )
     }
   }
 
@@ -2982,7 +3004,7 @@ predict.bartmodel <- function(
     } else if (predict_y_hat && has_mean_forest) {
       y_hat <- mean_forest_predictions
     } else if (predict_y_hat && has_rfx) {
-      y_hat <- rfx_predictions
+      y_hat <- y_bar + rfx_predictions
     }
   }
 

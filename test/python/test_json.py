@@ -606,3 +606,94 @@ class TestJson:
         np.testing.assert_almost_equal(y_hat_orig, y_hat_reloaded)
         np.testing.assert_almost_equal(tau_hat_orig, tau_hat_reloaded)
         np.testing.assert_almost_equal(mu_hat_orig, mu_hat_reloaded)
+
+    def test_to_json_single_covariate_single_draw_and_numeric_categoricals(self):
+        import pandas as pd
+
+        rng = np.random.default_rng(461)
+        n = 40
+        X1 = rng.uniform(size=(n, 1))
+        pi = np.full(n, 0.5)
+        Z = rng.binomial(1, pi).astype(float)
+        y = 2.0 * X1[:, 0] + Z + 0.2 * rng.standard_normal(n)
+
+        # 1. 1-covariate & 1-draw BART and BCF round-trip through JSON
+        m_bart = BARTModel()
+        m_bart.sample(
+            X_train=X1,
+            y_train=y,
+            num_gfr=0,
+            num_burnin=0,
+            num_mcmc=1,
+            general_params={"random_seed": 1},
+            mean_forest_params={"num_trees": 10},
+        )
+        m_bart_rt = BARTModel()
+        m_bart_rt.from_json(m_bart.to_json())
+        np.testing.assert_allclose(
+            m_bart.predict(X1, terms="y_hat"),
+            m_bart_rt.predict(X1, terms="y_hat"),
+            rtol=1e-12,
+            atol=1e-12,
+        )
+
+        m_bcf = BCFModel()
+        m_bcf.sample(
+            X_train=X1,
+            Z_train=Z,
+            y_train=y,
+            propensity_train=pi,
+            num_gfr=0,
+            num_burnin=0,
+            num_mcmc=1,
+            general_params={"random_seed": 2},
+            prognostic_forest_params={"num_trees": 10},
+            treatment_effect_forest_params={"num_trees": 5},
+        )
+        m_bcf_rt = BCFModel()
+        m_bcf_rt.from_json(m_bcf.to_json())
+        np.testing.assert_allclose(
+            m_bcf.predict(X1, Z, pi)["y_hat"],
+            m_bcf_rt.predict(X1, Z, pi)["y_hat"],
+            rtol=1e-12,
+            atol=1e-12,
+        )
+
+        # 2. DataFrame categoricals with read-only float64 / int32 categories (ordered & unordered)
+        df_cats = pd.DataFrame({
+            "x": X1[:, 0],
+            "f_unord": pd.Categorical(
+                np.where(np.arange(n) % 2 == 0, 1.5, 2.5).astype(np.float64),
+                ordered=False,
+            ),
+            "f_ord": pd.Categorical(
+                np.where(np.arange(n) % 3 == 0, 0.5, 1.5).astype(np.float64),
+                ordered=True,
+            ),
+            "i_unord": pd.Categorical(
+                np.arange(n, dtype=np.int32) % 3,
+                ordered=False,
+            ),
+            "i_ord": pd.Categorical(
+                np.arange(n, dtype=np.int32) % 2,
+                ordered=True,
+            ),
+        })
+        m_cat = BARTModel()
+        m_cat.sample(
+            X_train=df_cats,
+            y_train=y,
+            num_gfr=2,
+            num_burnin=0,
+            num_mcmc=2,
+            general_params={"random_seed": 3},
+            mean_forest_params={"num_trees": 10},
+        )
+        m_cat_rt = BARTModel()
+        m_cat_rt.from_json(m_cat.to_json())
+        np.testing.assert_allclose(
+            m_cat.predict(df_cats, terms="y_hat", type="mean"),
+            m_cat_rt.predict(df_cats, terms="y_hat", type="mean"),
+            rtol=1e-12,
+            atol=1e-12,
+        )

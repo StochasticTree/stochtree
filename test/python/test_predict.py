@@ -1619,15 +1619,17 @@ class TestPredict:
             )
             probs = m.predict(X=X, terms="y_hat", scale="probability", type="mean")
 
-            np.random.seed(0)
-            ppd_multi = m.sample_posterior_predictive(X=X, num_draws_per_sample=20)
+            ppd_multi = m.sample_posterior_predictive(
+                X=X, num_draws_per_sample=20, random_seed=0
+            )
             assert ppd_multi.shape == (n, 50, 20)
             np.testing.assert_allclose(
                 ppd_multi.mean(axis=(1, 2)), probs, atol=0.08
             )
 
-            np.random.seed(0)
-            ppd_default = m.sample_posterior_predictive(X=X, num_draws_per_sample=None)
+            ppd_default = m.sample_posterior_predictive(
+                X=X, num_draws_per_sample=None, random_seed=0
+            )
             assert ppd_default.shape == (n, 50, 20)
             np.testing.assert_allclose(
                 ppd_default.mean(axis=(1, 2)), probs, atol=0.08
@@ -1661,23 +1663,20 @@ class TestPredict:
                     "random_seed": 11,
                 },
             )
-            np.random.seed(77)
-            z1 = np.random.normal(0.0, 1.0, size=(n, num_mcmc))
-            np.random.seed(77)
+            z1 = np.random.default_rng(77).normal(0.0, 1.0, size=(n, num_mcmc))
             ppd_bart_1 = bart_fit.sample_posterior_predictive(
-                X=np.column_stack([X, Z]), num_draws_per_sample=1
+                X=np.column_stack([X, Z]), num_draws_per_sample=1, random_seed=77
             )
             np.testing.assert_allclose(
                 ppd_bart_1 - bart_fit.y_hat_train, noise_sd * z1, rtol=1e-12, atol=1e-10
             )
 
-            np.random.seed(78)
             z2 = np.transpose(
-                np.random.normal(0.0, 1.0, size=(2, n, num_mcmc)), (1, 2, 0)
+                np.random.default_rng(78).normal(0.0, 1.0, size=(2, n, num_mcmc)),
+                (1, 2, 0),
             )
-            np.random.seed(78)
             ppd_bart_2 = bart_fit.sample_posterior_predictive(
-                X=np.column_stack([X, Z]), num_draws_per_sample=2
+                X=np.column_stack([X, Z]), num_draws_per_sample=2, random_seed=78
             )
             np.testing.assert_allclose(
                 ppd_bart_2 - bart_fit.y_hat_train[:, :, None],
@@ -1702,11 +1701,9 @@ class TestPredict:
                     "random_seed": 12,
                 },
             )
-            np.random.seed(79)
-            z_bcf = np.random.normal(0.0, 1.0, size=(n, num_mcmc))
-            np.random.seed(79)
+            z_bcf = np.random.default_rng(79).normal(0.0, 1.0, size=(n, num_mcmc))
             ppd_bcf_1 = bcf_fit.sample_posterior_predictive(
-                X=X, Z=Z, propensity=pi_x, num_draws_per_sample=1
+                X=X, Z=Z, propensity=pi_x, num_draws_per_sample=1, random_seed=79
             )
             np.testing.assert_allclose(
                 ppd_bcf_1 - bcf_fit.y_hat_train,
@@ -1772,3 +1769,257 @@ class TestPredict:
         )
         np.testing.assert_array_equal(bcf_preds["y_hat"], bcf_sentinel["y_hat"])
         np.testing.assert_array_equal(bcf_preds["tau_hat"], bcf_sentinel["tau_hat"])
+
+    def test_single_draw_row_and_group_shapes(self):
+        rng = np.random.default_rng(461)
+        n = 40
+        X = rng.uniform(size=(n, 3))
+        pi = np.full(n, 0.5)
+        Z = rng.binomial(1, pi).astype(float)
+        Z_multi = rng.uniform(size=(n, 2))
+        pi_multi = np.full((n, 2), 0.5)
+        groups_two = np.repeat(np.array([0, 1], dtype=int), n // 2)
+        groups_one = np.zeros(n, dtype=int)
+        y = 1.0 + X[:, 0] + 1.5 * Z + 0.2 * rng.standard_normal(n)
+
+        # 1. Single posterior draw (num_mcmc=1) and 1-row / 1-group in BART
+        m_bart = BARTModel()
+        m_bart.sample(
+            X_train=X,
+            y_train=y,
+            rfx_group_ids_train=groups_one,
+            X_test=X[:1],
+            rfx_group_ids_test=groups_one[:1],
+            num_gfr=2,
+            num_burnin=0,
+            num_mcmc=1,
+            general_params={"random_seed": 1, "keep_gfr": False},
+            mean_forest_params={"num_trees": 10},
+            random_effects_params={"model_spec": "intercept_only"},
+        )
+        assert m_bart.y_hat_train.shape == (n, 1)
+        assert m_bart.y_hat_test.shape == (1, 1)
+        rfx_params = m_bart.rfx_container.extract_parameter_samples()
+        assert rfx_params["beta_samples"].shape == (1, 1)
+        p1 = m_bart.predict(X=X[:1], rfx_group_ids=groups_one[:1], type="posterior")
+        p2 = m_bart.predict(X=X[:2], rfx_group_ids=groups_one[:2], type="posterior")
+        assert p1["y_hat"].shape == (1, 1)
+        np.testing.assert_allclose(p1["y_hat"], p2["y_hat"][:1], rtol=1e-12, atol=1e-12)
+        p1_mean = m_bart.predict(
+            X=X[:1], rfx_group_ids=groups_one[:1], type="mean", terms="y_hat"
+        )
+        assert p1_mean.shape == (1,)
+        iv_bart = m_bart.compute_posterior_interval(
+            X=X[:1], rfx_group_ids=groups_one[:1], terms="y_hat"
+        )
+        assert iv_bart["lower"].shape == (1,)
+
+        # 2. Single posterior draw (num_mcmc=1) and 1-row / 1-group in BCF (adaptive_coding + intercept_plus_treatment)
+        m_bcf = BCFModel()
+        m_bcf.sample(
+            X_train=X,
+            Z_train=Z,
+            y_train=y,
+            propensity_train=pi,
+            rfx_group_ids_train=groups_one,
+            X_test=X[:1],
+            Z_test=Z[:1],
+            propensity_test=pi[:1],
+            rfx_group_ids_test=groups_one[:1],
+            num_gfr=2,
+            num_burnin=0,
+            num_mcmc=1,
+            general_params={
+                "random_seed": 2,
+                "keep_gfr": False,
+                "adaptive_coding": True,
+            },
+            prognostic_forest_params={"num_trees": 10},
+            treatment_effect_forest_params={"num_trees": 5},
+            random_effects_params={"model_spec": "intercept_plus_treatment"},
+        )
+        assert m_bcf.y_hat_train.shape == (n, 1)
+        assert m_bcf.tau_hat_train.shape == (n, 1)
+        assert m_bcf.y_hat_test.shape == (1, 1)
+        assert m_bcf.tau_hat_test.shape == (1, 1)
+        b1 = m_bcf.predict(
+            X=X[:1], Z=Z[:1], propensity=pi[:1], rfx_group_ids=groups_one[:1]
+        )
+        b2 = m_bcf.predict(
+            X=X[:2], Z=Z[:2], propensity=pi[:2], rfx_group_ids=groups_one[:2]
+        )
+        assert b1["y_hat"].shape == (1, 1)
+        assert b1["tau_hat"].shape == (1, 1)
+        np.testing.assert_allclose(b1["y_hat"], b2["y_hat"][:1], rtol=1e-12, atol=1e-12)
+        np.testing.assert_allclose(
+            b1["tau_hat"], b2["tau_hat"][:1], rtol=1e-12, atol=1e-12
+        )
+        b1_mean = m_bcf.predict(
+            X=X[:1],
+            Z=Z[:1],
+            propensity=pi[:1],
+            rfx_group_ids=groups_one[:1],
+            type="mean",
+            terms="cate",
+        )
+        assert b1_mean.shape == (1,)
+        ppd_bcf = m_bcf.sample_posterior_predictive(
+            X=X[:1],
+            Z=Z[:1],
+            propensity=pi[:1],
+            rfx_group_ids=groups_one[:1],
+            num_draws_per_sample=1,
+            random_seed=9,
+        )
+        assert ppd_bcf.shape == (1, 1)
+
+        # 3. Multivariate treatment + intercept_plus_treatment with 1 draw and 1 row
+        m_mv = BCFModel()
+        m_mv.sample(
+            X_train=X,
+            Z_train=Z_multi,
+            y_train=y,
+            propensity_train=pi_multi,
+            rfx_group_ids_train=groups_two,
+            num_gfr=0,
+            num_burnin=0,
+            num_mcmc=1,
+            general_params={"random_seed": 3, "adaptive_coding": False},
+            prognostic_forest_params={"num_trees": 5},
+            treatment_effect_forest_params={"num_trees": 5},
+            random_effects_params={"model_spec": "intercept_plus_treatment"},
+        )
+        assert m_mv.tau_hat_train.shape == (n, 1, 2)
+        mv1 = m_mv.predict(
+            X=X[:1],
+            Z=Z_multi[:1],
+            propensity=pi_multi[:1],
+            rfx_group_ids=groups_two[:1],
+        )
+        mv2 = m_mv.predict(
+            X=X[:2],
+            Z=Z_multi[:2],
+            propensity=pi_multi[:2],
+            rfx_group_ids=groups_two[:2],
+        )
+        assert mv1["tau_hat"].shape == (1, 1, 2)
+        np.testing.assert_allclose(
+            mv1["tau_hat"], mv2["tau_hat"][:1], rtol=1e-12, atol=1e-12
+        )
+        iv_mv = m_mv.compute_posterior_interval(
+            X=X[:3],
+            Z=Z_multi[:3],
+            propensity=pi_multi[:3],
+            rfx_group_ids=groups_two[:3],
+            terms="cate",
+        )
+        assert iv_mv["lower"].shape == (3, 2)
+
+    def test_posterior_predictive_seed_reproducibility(self):
+        rng = np.random.default_rng(461)
+        n = 40
+        X = rng.uniform(size=(n, 2))
+        pi = np.full(n, 0.5)
+        Z = rng.binomial(1, pi).astype(float)
+        y_cont = 1.5 * X[:, 0] + Z + 0.3 * rng.standard_normal(n)
+        y_bin = (y_cont > np.median(y_cont)).astype(float)
+        y_ord = np.digitize(y_cont, np.quantile(y_cont, [1 / 3, 2 / 3])).astype(float) + 1.0
+
+        np.random.seed(123)
+        global_state_before = np.random.get_state()[1].copy()
+
+        # Gaussian, probit, and ordinal cloglog BART reproduce PPD from model random_seed
+        for om, y_vec in (
+            (OutcomeModel("continuous", "identity"), y_cont),
+            (OutcomeModel("binary", "probit"), y_bin),
+            (OutcomeModel("ordinal", "cloglog"), y_ord),
+        ):
+            m1 = BARTModel()
+            m1.sample(
+                X_train=X,
+                y_train=y_vec,
+                num_gfr=2,
+                num_burnin=0,
+                num_mcmc=4,
+                general_params={"random_seed": 7, "outcome_model": om},
+                mean_forest_params={"num_trees": 10},
+            )
+            m2 = BARTModel()
+            m2.sample(
+                X_train=X,
+                y_train=y_vec,
+                num_gfr=2,
+                num_burnin=0,
+                num_mcmc=4,
+                general_params={"random_seed": 7, "outcome_model": om},
+                mean_forest_params={"num_trees": 10},
+            )
+            ppd1 = m1.sample_posterior_predictive(X=X[:8], num_draws_per_sample=2)
+            ppd2 = m2.sample_posterior_predictive(X=X[:8], num_draws_per_sample=2)
+            np.testing.assert_array_equal(ppd1, ppd2)
+
+            reloaded = BARTModel()
+            reloaded.from_json(m1.to_json())
+            np.testing.assert_array_equal(
+                reloaded.sample_posterior_predictive(
+                    X=X[:8], num_draws_per_sample=2, random_seed=21
+                ),
+                reloaded.sample_posterior_predictive(
+                    X=X[:8], num_draws_per_sample=2, random_seed=21
+                ),
+            )
+
+        # BCF reproduces PPD from model random_seed and after from_json
+        b1 = BCFModel()
+        b1.sample(
+            X_train=X,
+            Z_train=Z,
+            y_train=y_cont,
+            propensity_train=pi,
+            num_gfr=2,
+            num_burnin=0,
+            num_mcmc=4,
+            general_params={"random_seed": 9},
+            prognostic_forest_params={"num_trees": 10},
+            treatment_effect_forest_params={"num_trees": 5},
+        )
+        b2 = BCFModel()
+        b2.sample(
+            X_train=X,
+            Z_train=Z,
+            y_train=y_cont,
+            propensity_train=pi,
+            num_gfr=2,
+            num_burnin=0,
+            num_mcmc=4,
+            general_params={"random_seed": 9},
+            prognostic_forest_params={"num_trees": 10},
+            treatment_effect_forest_params={"num_trees": 5},
+        )
+        np.testing.assert_array_equal(
+            b1.sample_posterior_predictive(
+                X=X[:8], Z=Z[:8], propensity=pi[:8], num_draws_per_sample=2
+            ),
+            b2.sample_posterior_predictive(
+                X=X[:8], Z=Z[:8], propensity=pi[:8], num_draws_per_sample=2
+            ),
+        )
+        b_rt = BCFModel()
+        b_rt.from_json(b1.to_json())
+        np.testing.assert_array_equal(
+            b_rt.sample_posterior_predictive(
+                X=X[:8],
+                Z=Z[:8],
+                propensity=pi[:8],
+                num_draws_per_sample=2,
+                random_seed=23,
+            ),
+            b_rt.sample_posterior_predictive(
+                X=X[:8],
+                Z=Z[:8],
+                propensity=pi[:8],
+                num_draws_per_sample=2,
+                random_seed=23,
+            ),
+        )
+        np.testing.assert_array_equal(np.random.get_state()[1], global_state_before)

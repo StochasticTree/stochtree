@@ -82,6 +82,8 @@ class BARTModel:
     def __init__(self) -> None:
         # Internal flag for whether the sample() method has been run
         self.sampled = False
+        # Numpy random number generator, seeded by sample() if random_seed is set
+        self.rng = np.random.default_rng()
 
     def sample(
         self,
@@ -210,7 +212,7 @@ class BARTModel:
         - **beta** (*float*): Exponent that decreases split probabilities for nodes of depth > 0 in the conditional mean model. Tree split prior combines ``alpha`` and ``beta`` via ``alpha*(1+node_depth)^-beta``. Defaults to ``2``.
         - **min_samples_leaf** (*int*): Minimum allowable size of a leaf, in terms of training samples, in the conditional mean model. Defaults to ``5``.
         - **max_depth** (*int*): Maximum depth of any tree in the ensemble in the conditional mean model. Defaults to ``10``. Can be overridden with ``-1`` to impose no depth limit.
-        - **sample_sigma2_leaf** (*bool*): Whether or not to update the ``tau`` leaf scale variance parameter based on ``IG(sigma2_leaf_shape, sigma2_leaf_scale)``. Cannot currently be set to ``True`` if ``leaf_basis_train`` has more than one column. Defaults to ``False``.
+        - **sample_sigma2_leaf** (*bool*): Whether or not to update the ``tau`` leaf scale variance parameter based on ``IG(sigma2_leaf_shape, sigma2_leaf_scale)``. Cannot currently be set to ``True`` if ``leaf_basis_train`` has more than one column. Defaults to ``True``.
         - **sigma2_leaf_init** (*float*): Starting value of leaf node scale parameter. Calibrated internally as ``1/num_trees`` if not set here.
         - **sigma2_leaf_shape** (*float*): Shape parameter in the ``IG(sigma2_leaf_shape, sigma2_leaf_scale)`` leaf node parameter variance model. Defaults to ``3``.
         - **sigma2_leaf_scale** (*float*): Scale parameter in the ``IG(sigma2_leaf_shape, sigma2_leaf_scale)`` leaf node parameter variance model. Calibrated internally as ``0.5 * np.var(y_train) / num_trees`` for continuous outcomes (``0.5 / num_trees`` when ``standardize = True``) and ``1 / num_trees`` for binary probit outcomes if not set here.
@@ -863,6 +865,10 @@ class BARTModel:
             num_features_subsample_mean = X_train_processed.shape[1]
         if num_features_subsample_variance is None:
             num_features_subsample_variance = X_train_processed.shape[1]
+
+        # Override leaf scale sampling if there is no mean forest
+        if not self.include_mean_forest:
+            sample_sigma2_leaf = False
 
         # Runtime check for multivariate leaf regression
         if sample_sigma2_leaf and self.num_basis > 1:
@@ -2043,9 +2049,9 @@ class BARTModel:
                 if self.has_test:
                     self.y_hat_test = self.y_hat_test + rfx_preds_test
             else:
-                self.y_hat_train = rfx_preds_train
+                self.y_hat_train = rfx_preds_train + self.y_bar
                 if self.has_test:
-                    self.y_hat_test = rfx_preds_test
+                    self.y_hat_test = rfx_preds_test + self.y_bar
 
         if self.include_variance_forest:
             if self.sample_sigma2_global:
@@ -2367,7 +2373,7 @@ class BARTModel:
                         rfx_predictions_raw[i, 0, :] = rfx_beta_draws[
                             rfx_group_id_indices[i], :
                         ]
-                rfx_predictions = np.squeeze(rfx_predictions_raw[:, 0, :])
+                rfx_predictions = rfx_predictions_raw[:, 0, :]
 
         # Combine into y hat predictions
         if probability_scale or class_scale:
@@ -2423,7 +2429,7 @@ class BARTModel:
             elif predict_y_hat and has_mean_forest:
                 y_hat = mean_forest_predictions
             elif predict_y_hat and has_rfx:
-                y_hat = rfx_predictions
+                y_hat = rfx_predictions + self.y_bar
 
         # Collapse to posterior mean predictions if requested
         if predict_mean:
@@ -2809,6 +2815,7 @@ class BARTModel:
         rfx_group_ids: np.array = None,
         rfx_basis: np.array = None,
         num_draws_per_sample: int = None,
+        random_seed: int = None,
     ) -> np.array:
         """
         Sample from the posterior predictive distribution for outcomes modeled by BART
@@ -2825,6 +2832,8 @@ class BARTModel:
             An array of basis function evaluations for random effects. Required if the BART model includes random effects.
         num_draws_per_sample : int, optional
             The number of posterior predictive samples to draw for each posterior sample. Defaults to a heuristic based on the number of samples in a BART model (i.e. if the BART model has >1000 draws, we use 1 draw from the likelihood per sample, otherwise we upsample to ensure intervals are based on at least 1000 posterior predictive draws).
+        random_seed : int, optional
+            Optional integer seed for posterior predictive simulation. If ``None`` (the default), draws use the model's internal RNG (seeded by ``general_params['random_seed']`` during ``sample()`` if specified).
 
         Returns
         -------
@@ -2835,6 +2844,15 @@ class BARTModel:
         if not self.is_sampled():
             raise ValueError("Model has not yet been sampled")
 
+        rng = (
+            np.random.default_rng(random_seed)
+            if random_seed is not None
+            else getattr(self, "rng", None)
+        )
+        if rng is None:
+            self.rng = np.random.default_rng()
+            rng = self.rng
+
         # Determine the outcome model type
         is_gaussian = self.outcome_model.link == "identity"
         is_probit = self.outcome_model.link == "probit"
@@ -2843,7 +2861,7 @@ class BARTModel:
         is_ordinal_cloglog = is_cloglog and self.outcome_model.outcome == "ordinal"
 
         # Check that all the necessary inputs were provided for interval computation
-        needs_covariates = self.include_mean_forest
+        needs_covariates = self.include_mean_forest or self.include_variance_forest
         if needs_covariates:
             if X is None:
                 raise ValueError(
@@ -2903,10 +2921,12 @@ class BARTModel:
             has_mean_term = self.include_mean_forest or self.has_rfx
             has_variance_forest = self.include_variance_forest
             samples_global_variance = self.sample_sigma2_global
+            if not has_mean_term and not isinstance(bart_preds, dict):
+                bart_preds = {"variance_forest_predictions": bart_preds}
             if has_mean_term:
                 ppd_mean = bart_preds["y_hat"]
             else:
-                ppd_mean = 0.0
+                ppd_mean = self.y_bar
             if has_variance_forest:
                 ppd_variance = bart_preds["variance_forest_predictions"]
             else:
@@ -2927,14 +2947,14 @@ class BARTModel:
             if ppd_draw_multiplier > 1:
                 ppd_mean = np.tile(ppd_mean, (ppd_draw_multiplier, 1, 1))
                 ppd_variance = np.tile(ppd_variance, (ppd_draw_multiplier, 1, 1))
-                ppd_array = np.random.normal(
+                ppd_array = rng.normal(
                     loc=ppd_mean,
                     scale=np.sqrt(ppd_variance),
                     size=(ppd_draw_multiplier, num_observations, num_posterior_draws),
                 )
                 ppd_array = np.transpose(ppd_array, (1, 2, 0))
             else:
-                ppd_array = np.random.normal(
+                ppd_array = rng.normal(
                     loc=ppd_mean,
                     scale=np.sqrt(ppd_variance),
                     size=(num_observations, num_posterior_draws),
@@ -2960,7 +2980,7 @@ class BARTModel:
                 ppd_draw_multiplier = num_draws_per_sample
             # Repeat each (observation, sample) probability for multiple draws per sample
             probs_repeated = np.repeat(bart_preds.ravel(), ppd_draw_multiplier)
-            ppd_vector = np.random.binomial(n=1, p=probs_repeated)
+            ppd_vector = rng.binomial(n=1, p=probs_repeated)
             if is_binary_cloglog:
                 ppd_vector = ppd_vector + getattr(self, "cloglog_min_label", 0)
 
@@ -3005,7 +3025,7 @@ class BARTModel:
             for i in range(num_observations):
                 for s in range(num_posterior_draws):
                     probs = bart_preds[i, :, s]
-                    ppd_list[i, s, :] = np.random.choice(
+                    ppd_list[i, s, :] = rng.choice(
                         categories,
                         size=ppd_draw_multiplier,
                         replace=True,

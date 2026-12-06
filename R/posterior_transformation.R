@@ -515,6 +515,7 @@ computeContrastBARTModel <- function(
 #' @param rfx_group_ids (Optional) A vector of group IDs for random effects model. Required if the BCF model includes random effects.
 #' @param rfx_basis (Optional) A matrix of bases for random effects model. Required if the BCF model includes random effects.
 #' @param num_draws_per_sample (Optional) The number of samples to draw from the likelihood for each draw of the posterior. Defaults to a heuristic based on the number of samples in a BCF model (i.e. if the BCF model has >1000 draws, we use 1 draw from the likelihood per sample, otherwise we upsample to ensure at least 1000 posterior predictive draws).
+#' @param random_seed (Optional) Integer seed for posterior predictive simulation. If `NULL` (the default), draws use R's current global RNG state; if provided, R's `.Random.seed` is temporarily seeded for the draw and restored on exit.
 #'
 #' @returns Array of posterior predictive samples with dimensions (num_observations, num_posterior_samples, num_draws_per_sample) if num_draws_per_sample > 1, otherwise (num_observations, num_posterior_samples).
 #'
@@ -538,10 +539,31 @@ sampleBCFPosteriorPredictive <- function(
   propensity = NULL,
   rfx_group_ids = NULL,
   rfx_basis = NULL,
-  num_draws_per_sample = NULL
+  num_draws_per_sample = NULL,
+  random_seed = NULL
 ) {
   # Check the provided model object
   check_model_is_valid(model_object)
+
+  if (!is.null(random_seed)) {
+    had_seed <- exists(".Random.seed", envir = .GlobalEnv, inherits = FALSE)
+    if (had_seed) {
+      old_seed <- get(".Random.seed", envir = .GlobalEnv, inherits = FALSE)
+    }
+    on.exit(
+      {
+        if (had_seed) {
+          assign(".Random.seed", old_seed, envir = .GlobalEnv)
+        } else if (
+          exists(".Random.seed", envir = .GlobalEnv, inherits = FALSE)
+        ) {
+          rm(".Random.seed", envir = .GlobalEnv)
+        }
+      },
+      add = TRUE
+    )
+    set.seed(random_seed)
+  }
 
   # Determine whether the outcome is continuous (Gaussian) or binary (probit-link)
   is_probit <- model_object$model_params$outcome_model$link == "probit"
@@ -714,6 +736,7 @@ sampleBCFPosteriorPredictive <- function(
 #' @param rfx_group_ids A vector of group IDs for random effects model. Required if the BART model includes random effects.
 #' @param rfx_basis A matrix of bases for random effects model. Required if the BART model includes random effects.
 #' @param num_draws_per_sample The number of posterior predictive samples to draw for each posterior sample. Defaults to a heuristic based on the number of samples in a BART model (i.e. if the BART model has >1000 draws, we use 1 draw from the likelihood per sample, otherwise we upsample to ensure intervals are based on at least 1000 posterior predictive draws).
+#' @param random_seed (Optional) Integer seed for posterior predictive simulation. If `NULL` (the default), draws use R's current global RNG state; if provided, R's `.Random.seed` is temporarily seeded for the draw and restored on exit.
 #'
 #' @returns Array of posterior predictive samples with dimensions (num_observations, num_posterior_samples, num_draws_per_sample) if num_draws_per_sample > 1, otherwise (num_observations, num_posterior_samples).
 #'
@@ -733,10 +756,31 @@ sampleBARTPosteriorPredictive <- function(
   leaf_basis = NULL,
   rfx_group_ids = NULL,
   rfx_basis = NULL,
-  num_draws_per_sample = NULL
+  num_draws_per_sample = NULL,
+  random_seed = NULL
 ) {
   # Check the provided model object
   check_model_is_valid(model_object)
+
+  if (!is.null(random_seed)) {
+    had_seed <- exists(".Random.seed", envir = .GlobalEnv, inherits = FALSE)
+    if (had_seed) {
+      old_seed <- get(".Random.seed", envir = .GlobalEnv, inherits = FALSE)
+    }
+    on.exit(
+      {
+        if (had_seed) {
+          assign(".Random.seed", old_seed, envir = .GlobalEnv)
+        } else if (
+          exists(".Random.seed", envir = .GlobalEnv, inherits = FALSE)
+        ) {
+          rm(".Random.seed", envir = .GlobalEnv)
+        }
+      },
+      add = TRUE
+    )
+    set.seed(random_seed)
+  }
 
   # Determine whether the outcome is continuous (Gaussian) or binary (probit-link)
   is_gaussian <- model_object$model_params$outcome_model$link == "identity"
@@ -748,7 +792,8 @@ sampleBARTPosteriorPredictive <- function(
     model_object$model_params$outcome_model$outcome == "ordinal"
 
   # Check that all the necessary inputs were provided for interval computation
-  needs_covariates <- model_object$model_params$include_mean_forest
+  needs_covariates <- model_object$model_params$include_mean_forest ||
+    model_object$model_params$include_variance_forest
   if (needs_covariates) {
     if (is.null(X)) {
       stop(
@@ -826,10 +871,13 @@ sampleBARTPosteriorPredictive <- function(
     samples_global_variance <- model_object$model_params$sample_sigma2_global
     num_posterior_draws <- model_object$model_params$num_samples
     num_observations <- nrow(X)
+    if (!has_mean_term && !is.list(bart_preds)) {
+      bart_preds <- list(variance_forest_predictions = bart_preds)
+    }
     if (has_mean_term) {
       ppd_mean <- bart_preds$y_hat
     } else {
-      ppd_mean <- 0
+      ppd_mean <- model_object$model_params$outcome_mean
     }
     if (has_variance_forest) {
       ppd_variance <- bart_preds$variance_forest_predictions
@@ -1194,12 +1242,17 @@ computeBCFPosteriorInterval <- function(
       terms = predict_terms,
       scale = scale
     )
+    num_samples <- model_object$model_params$num_samples
     if (is.list(predictions)) {
       for (term_name in names(predictions)) {
         if (!is.null(predictions[[term_name]])) {
+          sample_dim <- compute_sample_dim(
+            predictions[[term_name]],
+            num_samples
+          )
           result[[term_name]] <- summarize_interval(
             predictions[[term_name]],
-            sample_dim = 2,
+            sample_dim = sample_dim,
             level = level
           )
         } else {
@@ -1207,9 +1260,10 @@ computeBCFPosteriorInterval <- function(
         }
       }
     } else {
+      sample_dim <- compute_sample_dim(predictions, num_samples)
       result[[predict_terms]] <- summarize_interval(
         predictions,
-        sample_dim = 2,
+        sample_dim = sample_dim,
         level = level
       )
     }

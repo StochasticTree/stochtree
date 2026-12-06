@@ -1512,3 +1512,87 @@ test_that("BCF probit includes tau_0 in latent draws and rejects cloglog link", 
   expect_gt(mean(m_probit$tau_hat_train), 1.0)
   expect_lt(mean(m_probit$tau_hat_train), 1.8)
 })
+
+test_that("BCF multi-chain keep_burnin and combined JSON adaptive coding work (#461)", {
+  skip_on_cran()
+
+  set.seed(461)
+  n <- 60
+  X <- matrix(runif(n * 3), ncol = 3)
+  pi_vec <- rep(0.5, n)
+  Z <- rbinom(n, 1, pi_vec)
+  y <- 1.5 * X[, 1] + 2.0 * Z * X[, 2] + rnorm(n, sd = 0.2)
+
+  # 1. Multi-chain keep_burnin = TRUE retains num_burnin * num_chains draws
+  m_kb <- bcf(
+    X_train = X,
+    Z_train = Z,
+    y_train = y,
+    propensity_train = pi_vec,
+    num_gfr = 2,
+    num_burnin = 4,
+    num_mcmc = 5,
+    general_params = list(
+      random_seed = 1L,
+      keep_gfr = FALSE,
+      keep_burnin = TRUE,
+      num_chains = 2
+    ),
+    prognostic_forest_params = list(num_trees = 10),
+    treatment_effect_forest_params = list(num_trees = 5)
+  )
+  expect_equal(m_kb$model_params$num_samples, 18)
+  expect_equal(dim(m_kb$y_hat_train), c(n, 18))
+  expect_equal(dim(m_kb$tau_hat_train), c(n, 18))
+
+  # 2. Combined JSON with adaptive_coding = TRUE and sample_sigma2_leaf = TRUE on tau forest
+  m1 <- bcf(
+    X_train = X,
+    Z_train = Z,
+    y_train = y,
+    propensity_train = pi_vec,
+    num_gfr = 0,
+    num_burnin = 2,
+    num_mcmc = 5,
+    general_params = list(random_seed = 11L, adaptive_coding = TRUE),
+    prognostic_forest_params = list(num_trees = 10),
+    treatment_effect_forest_params = list(
+      num_trees = 5,
+      sample_sigma2_leaf = TRUE
+    )
+  )
+  m2 <- bcf(
+    X_train = X,
+    Z_train = Z,
+    y_train = y,
+    propensity_train = pi_vec,
+    num_gfr = 0,
+    num_burnin = 2,
+    num_mcmc = 5,
+    general_params = list(random_seed = 12L, adaptive_coding = TRUE),
+    prognostic_forest_params = list(num_trees = 10),
+    treatment_effect_forest_params = list(
+      num_trees = 5,
+      sample_sigma2_leaf = TRUE
+    )
+  )
+  combined <- createBCFModelFromCombinedJsonString(
+    list(saveBCFModelToJsonString(m1), saveBCFModelToJsonString(m2))
+  )
+  expect_true(isTRUE(combined$model_params$sample_sigma2_leaf_tau))
+  expect_equal(
+    combined$sigma2_leaf_tau_samples,
+    c(m1$sigma2_leaf_tau_samples, m2$sigma2_leaf_tau_samples),
+    tolerance = 1e-12
+  )
+  expect_equal(
+    combined$b_1_samples,
+    c(m1$b_1_samples, m2$b_1_samples),
+    tolerance = 1e-12
+  )
+  p_comb <- predict(combined, X = X[1:8, ], Z = Z[1:8], propensity = pi_vec[1:8])
+  p1 <- predict(m1, X = X[1:8, ], Z = Z[1:8], propensity = pi_vec[1:8])
+  p2 <- predict(m2, X = X[1:8, ], Z = Z[1:8], propensity = pi_vec[1:8])
+  expect_equal(p_comb$tau_hat, cbind(p1$tau_hat, p2$tau_hat), tolerance = 1e-12)
+  expect_equal(p_comb$y_hat, cbind(p1$y_hat, p2$y_hat), tolerance = 1e-12)
+})
