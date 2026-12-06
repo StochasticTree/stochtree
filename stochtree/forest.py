@@ -36,10 +36,22 @@ class ForestContainer:
         self.forest_container_cpp = ForestContainerCpp(
             num_trees, output_dimension, leaf_constant, is_exponentiated
         )
-        self.num_trees = num_trees
-        self.output_dimension = output_dimension
-        self.leaf_constant = leaf_constant
-        self.is_exponentiated = is_exponentiated
+
+    @property
+    def num_trees(self) -> int:
+        return self.forest_container_cpp.NumTrees()
+
+    @property
+    def output_dimension(self) -> int:
+        return self.forest_container_cpp.OutputDimension()
+
+    @property
+    def leaf_constant(self) -> bool:
+        return self.forest_container_cpp.IsLeafConstant()
+
+    @property
+    def is_exponentiated(self) -> bool:
+        return self.forest_container_cpp.IsExponentiated()
 
     def predict(self, dataset: Dataset) -> np.array:
         """
@@ -143,17 +155,34 @@ class ForestContainer:
             are univariate, then `leaf_value` must be a `float`, while if the trees in forest `forest_num`
             are multivariate, then `leaf_value` must be a `np.array`.
         """
-        if not isinstance(leaf_value, np.ndarray) and not isinstance(leaf_value, float):
+        if not isinstance(
+            leaf_value, (int, float, np.floating, np.integer, np.ndarray)
+        ) or isinstance(leaf_value, bool):
             raise ValueError("leaf_value must be either a float or np.array")
         if isinstance(leaf_value, np.ndarray):
-            leaf_value = np.squeeze(leaf_value)
-            if len(leaf_value.shape) != 1:
-                raise ValueError("leaf_value must be either a one-dimensional array")
-            self.forest_container_cpp.SetRootVector(
-                forest_num, leaf_value, leaf_value.shape[0]
-            )
+            if len(leaf_value.shape) > 1:
+                leaf_value = np.squeeze(leaf_value)
+            if (
+                len(leaf_value.shape) != 1
+                or leaf_value.shape[0] != self.output_dimension
+            ):
+                raise ValueError(
+                    "leaf_value must be a one-dimensional array with dimension equal to the output_dimension field of the forest"
+                )
+            if leaf_value.shape[0] > 1:
+                self.forest_container_cpp.SetRootVector(
+                    forest_num, leaf_value, leaf_value.shape[0]
+                )
+            else:
+                self.forest_container_cpp.SetRootValue(
+                    forest_num, float(leaf_value[0])
+                )
         else:
-            self.forest_container_cpp.SetRootValue(forest_num, leaf_value)
+            if self.output_dimension != 1:
+                raise ValueError(
+                    "leaf_value must be a one-dimensional array with dimension equal to the output_dimension field of the forest"
+                )
+            self.forest_container_cpp.SetRootValue(forest_num, float(leaf_value))
 
     def collapse(self, batch_size: int) -> None:
         """
@@ -707,7 +736,7 @@ class ForestContainer:
     ) -> float:
         """
         Threshold that defines a numeric split for a given node of a given tree in a given forest in the ``ForestContainer``.
-        Returns ``np.Inf`` if the node is a leaf or a categorical split node.
+        Returns ``np.inf`` if the node is a leaf or a categorical split node.
 
         Parameters
         ----------
@@ -726,7 +755,7 @@ class ForestContainer:
         if self.is_leaf_node(
             forest_num, tree_num, node_id
         ) or self.is_categorical_split_node(forest_num, tree_num, node_id):
-            return np.Inf
+            return np.inf
         else:
             return self.forest_container_cpp.SplitThreshold(
                 forest_num, tree_num, node_id
@@ -737,7 +766,7 @@ class ForestContainer:
     ) -> np.array:
         """
         Array of category indices that define a categorical split for a given node of a given tree in a given forest in the ``ForestContainer``.
-        Returns ``np.array([np.Inf])`` if the node is a leaf or a numeric split node.
+        Returns ``np.array([np.inf])`` if the node is a leaf or a numeric split node.
 
         Parameters
         ----------
@@ -756,7 +785,7 @@ class ForestContainer:
         if self.is_leaf_node(
             forest_num, tree_num, node_id
         ) or self.is_numeric_split_node(forest_num, tree_num, node_id):
-            return np.array([np.Inf])
+            return np.array([np.inf])
         else:
             return self.forest_container_cpp.SplitCategories(
                 forest_num, tree_num, node_id
@@ -923,7 +952,10 @@ class ForestContainer:
         output_str = (
             f"Forest container with {num_samples:<d} samples. Each forest contains "
         )
-        output_str += f"{self.num_trees} trees with "
+        if self.num_trees < 0:
+            output_str += "varying numbers of trees with "
+        else:
+            output_str += f"{self.num_trees} trees with "
         if self.leaf_constant:
             output_str += f"a constant leaf model."
         else:
@@ -965,11 +997,23 @@ class Forest:
         self.forest_cpp = ForestCpp(
             num_trees, output_dimension, leaf_constant, is_exponentiated
         )
-        self.num_trees = num_trees
-        self.output_dimension = output_dimension
-        self.leaf_constant = leaf_constant
-        self.is_exponentiated = is_exponentiated
         self.internal_forest_is_empty = True
+
+    @property
+    def num_trees(self) -> int:
+        return self.forest_cpp.NumTrees()
+
+    @property
+    def output_dimension(self) -> int:
+        return self.forest_cpp.OutputDimension()
+
+    @property
+    def leaf_constant(self) -> bool:
+        return self.forest_cpp.IsLeafConstant()
+
+    @property
+    def is_exponentiated(self) -> bool:
+        return self.forest_cpp.IsExponentiated()
 
     def reset_root(self) -> None:
         """
@@ -1040,7 +1084,9 @@ class Forest:
             are univariate, then `leaf_value` must be a `float`, while if the trees in forest `forest_num`
             are multivariate, then `leaf_value` must be a `np.array`.
         """
-        if not isinstance(leaf_value, np.ndarray) and not isinstance(leaf_value, float):
+        if not isinstance(
+            leaf_value, (int, float, np.floating, np.integer, np.ndarray)
+        ) or isinstance(leaf_value, bool):
             raise ValueError("leaf_value must be either a float or np.array")
         if isinstance(leaf_value, np.ndarray):
             if len(leaf_value.shape) > 1:
@@ -1055,9 +1101,13 @@ class Forest:
             if leaf_value.shape[0] > 1:
                 self.forest_cpp.SetRootVector(leaf_value, leaf_value.shape[0])
             else:
-                self.forest_cpp.SetRootValue(np.squeeze(leaf_value))
+                self.forest_cpp.SetRootValue(float(leaf_value[0]))
         else:
-            self.forest_cpp.SetRootValue(leaf_value)
+            if self.output_dimension != 1:
+                raise ValueError(
+                    "leaf_value must be a one-dimensional array with dimension equal to the output_dimension field of the forest"
+                )
+            self.forest_cpp.SetRootValue(float(leaf_value))
         self.internal_forest_is_empty = False
 
     def merge_forest(self, other_forest):
@@ -1399,7 +1449,7 @@ class Forest:
     def node_split_threshold(self, tree_num: int, node_id: int) -> float:
         """
         Threshold that defines a numeric split for a given node of a given tree of a forest.
-        Returns ``np.Inf`` if the node is a leaf or a categorical split node.
+        Returns ``np.inf`` if the node is a leaf or a categorical split node.
 
         Parameters
         ----------
@@ -1416,14 +1466,14 @@ class Forest:
         if self.is_leaf_node(tree_num, node_id) or self.is_categorical_split_node(
             tree_num, node_id
         ):
-            return np.Inf
+            return np.inf
         else:
             return self.forest_cpp.SplitThreshold(tree_num, node_id)
 
     def node_split_categories(self, tree_num: int, node_id: int) -> np.array:
         """
         Array of category indices that define a categorical split for a given node of a given tree of a forest.
-        Returns ``np.array([np.Inf])`` if the node is a leaf or a numeric split node.
+        Returns ``np.array([np.inf])`` if the node is a leaf or a numeric split node.
 
         Parameters
         ----------
@@ -1440,7 +1490,7 @@ class Forest:
         if self.is_leaf_node(tree_num, node_id) or self.is_numeric_split_node(
             tree_num, node_id
         ):
-            return np.array([np.Inf])
+            return np.array([np.inf])
         else:
             return self.forest_cpp.SplitCategories(tree_num, node_id)
 

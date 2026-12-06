@@ -1,6 +1,13 @@
 import numpy as np
+import pytest
 
-from stochtree import Dataset, ForestContainer, BARTModel
+from stochtree import (
+    Dataset,
+    Forest,
+    ForestContainer,
+    BARTModel,
+    compute_forest_leaf_indices,
+)
 from sklearn.model_selection import train_test_split
 
 
@@ -276,3 +283,160 @@ class TestPredict:
         s = str(mean_forest_container)
         assert f"Forest container with {mean_forest_container.num_samples():<d}" in s
         assert "constant leaf model" in s
+
+    def test_forest_container_metadata_sync_and_accessors(self):
+        X = np.array(
+            [
+                [0.1, 0.2, 0.3],
+                [0.2, 0.8, 0.4],
+                [0.7, 0.1, 0.5],
+                [0.9, 0.9, 0.6],
+            ],
+            dtype=float,
+        )
+        y = np.array([-1.0, -0.5, 0.5, 1.0], dtype=float)
+
+        # 1. BARTModel JSON round-trip preserves ForestContainer properties and leaf indices
+        bart_orig = BARTModel()
+        bart_orig.sample(
+            X_train=X,
+            y_train=y,
+            num_gfr=2,
+            num_burnin=0,
+            num_mcmc=2,
+            mean_forest_params={"num_trees": 5, "min_samples_leaf": 1},
+            general_params={"random_seed": 42},
+        )
+        bart_reloaded = BARTModel()
+        bart_reloaded.from_json(bart_orig.to_json())
+        fc_reloaded = bart_reloaded.forest_container_mean
+        assert fc_reloaded.num_trees == 5
+        assert fc_reloaded.output_dimension == 1
+        assert fc_reloaded.leaf_constant is True
+        assert fc_reloaded.is_exponentiated is False
+        assert "5 trees" in str(fc_reloaded)
+        leaves_orig = compute_forest_leaf_indices(bart_orig, X, forest_type="mean")
+        leaves_reloaded = compute_forest_leaf_indices(
+            bart_reloaded, X, forest_type="mean"
+        )
+        assert leaves_reloaded.shape == (X.shape[0] * 5, 2)
+        np.testing.assert_array_equal(leaves_reloaded, leaves_orig)
+
+        # 2. combine_forests / collapse metadata, split counts, and leaf indices
+        fc = ForestContainer(2, 1, True, False)
+        fc.add_sample(0.0)
+        fc.add_sample(0.0)
+        fc.add_numeric_split(0, 0, 0, 0, 0.5, -1.0, 1.0)
+        fc.add_numeric_split(0, 1, 0, 1, 0.5, -2.0, 2.0)
+        fc.add_numeric_split(1, 0, 0, 0, 0.5, -3.0, 3.0)
+        fc.add_numeric_split(1, 1, 0, 1, 0.5, -4.0, 4.0)
+
+        assert fc.num_trees == 2
+        np.testing.assert_array_equal(fc.get_overall_split_counts(3), [2, 2, 0])
+        assert fc.get_granular_split_counts(3).shape == (2, 2, 3)
+
+        # Heterogeneous state after combine_forests without deleting sample 1
+        fc.combine_forests(np.array([0, 1]))
+        assert fc.num_trees == -1
+        assert "varying numbers of trees" in str(fc)
+        np.testing.assert_array_equal(fc.get_overall_split_counts(3), [3, 3, 0])
+        single_combined_leaves = compute_forest_leaf_indices(fc, X, forest_inds=0)
+        assert single_combined_leaves.shape == (X.shape[0] * 4, 1)
+        with pytest.raises(RuntimeError):
+            compute_forest_leaf_indices(fc, X)
+        with pytest.raises(RuntimeError):
+            fc.get_granular_split_counts(3)
+
+        # Deleting sample 1 restores uniform 4-tree container state
+        fc.delete_sample(1)
+        assert fc.num_trees == 4
+        assert "4 trees" in str(fc)
+        np.testing.assert_array_equal(fc.get_overall_split_counts(3), [2, 2, 0])
+        granular = fc.get_granular_split_counts(3)
+        assert granular.shape == (1, 4, 3)
+        np.testing.assert_array_equal(granular.sum(axis=(0, 1)), [2, 2, 0])
+        collapsed_leaves = compute_forest_leaf_indices(fc, X)
+        np.testing.assert_array_equal(collapsed_leaves, single_combined_leaves)
+
+        # 3. Single Forest merge_forest, sum_leaves_squared, get_granular_split_counts, and np.inf
+        f1 = Forest(2, 1, True, False)
+        f1.set_root_leaves(1.5)
+        f2 = Forest(3, 1, True, False)
+        f2.set_root_leaves(2.0)
+        f2.add_numeric_split(2, 0, 1, 0.5, -1.0, 3.0)
+        f1.merge_forest(f2)
+        assert f1.num_trees == 5
+        # 2 trees with 1.5^2=2.25, 2 trees with 2.0^2=4.0, 1 split tree with (-1)^2 + 3^2 = 10.0 -> 4.5 + 8.0 + 10.0 = 22.5
+        assert f1.sum_leaves_squared() == pytest.approx(22.5, abs=1e-12)
+        f1_granular = f1.get_granular_split_counts(3)
+        assert f1_granular.shape == (5, 3)
+        assert f1_granular[4, 1] == 1
+        assert f1_granular.sum() == 1
+        assert f1.node_split_threshold(0, 0) == np.inf
+        assert f1.node_split_threshold(4, 0) == pytest.approx(0.5, abs=1e-12)
+        np.testing.assert_array_equal(f1.node_split_categories(0, 0), np.array([np.inf]))
+        np.testing.assert_array_equal(f1.node_split_categories(4, 0), np.array([np.inf]))
+
+        # 4. set_root_leaves(forest_num, ...) and predict_raw_single_tree on univariate & multivariate containers
+        ds = Dataset()
+        ds.add_covariates(X)
+        fc_uni = ForestContainer(2, 1, True, False)
+        fc_uni.add_sample(0.0)
+        fc_uni.add_sample(0.0)
+        fc_uni.set_root_leaves(0, 1.25)
+        fc_uni.set_root_leaves(1, -2.5)
+        np.testing.assert_allclose(
+            fc_uni.predict_raw_single_forest(ds, 0), np.full((X.shape[0], 1), 2.5)
+        )
+        np.testing.assert_allclose(
+            fc_uni.predict_raw_single_forest(ds, 1), np.full((X.shape[0], 1), -5.0)
+        )
+        np.testing.assert_allclose(
+            fc_uni.predict_raw_single_tree(ds, 0, 1), np.full((X.shape[0], 1), 1.25)
+        )
+        np.testing.assert_allclose(
+            fc_uni.predict_raw_single_tree(ds, 1, 0), np.full((X.shape[0], 1), -2.5)
+        )
+        assert fc_uni.node_split_threshold(0, 0, 0) == np.inf
+        np.testing.assert_array_equal(
+            fc_uni.node_split_categories(0, 0, 0), np.array([np.inf])
+        )
+
+        fc_mv = ForestContainer(2, 2, False, False)
+        fc_mv.add_sample(np.array([0.0, 0.0]))
+        fc_mv.add_sample(np.array([0.0, 0.0]))
+        fc_mv.set_root_leaves(0, np.array([1.0, 2.0]))
+        fc_mv.set_root_leaves(1, np.array([-3.0, 4.0]))
+        np.testing.assert_allclose(
+            fc_mv.predict_raw_single_tree(ds, 0, 0),
+            np.tile([1.0, 2.0], (X.shape[0], 1)),
+        )
+        np.testing.assert_allclose(
+            fc_mv.predict_raw_single_tree(ds, 1, 1),
+            np.tile([-3.0, 4.0], (X.shape[0], 1)),
+        )
+
+        # 5. Bounds checks on out-of-range forest_num, tree_num, and node_id
+        for bad_forest in (-1, 2):
+            with pytest.raises(RuntimeError):
+                fc_uni.num_nodes(bad_forest, 0)
+            with pytest.raises(RuntimeError):
+                fc_uni.is_leaf_node(bad_forest, 0, 0)
+            with pytest.raises(RuntimeError):
+                fc_uni.predict_raw_single_tree(ds, bad_forest, 0)
+            with pytest.raises(RuntimeError):
+                fc_uni.delete_sample(bad_forest)
+        for bad_tree in (-1, 2):
+            with pytest.raises(RuntimeError):
+                fc_uni.num_nodes(0, bad_tree)
+            with pytest.raises(RuntimeError):
+                fc_uni.is_leaf_node(0, bad_tree, 0)
+            with pytest.raises(RuntimeError):
+                fc_uni.predict_raw_single_tree(ds, 0, bad_tree)
+        for bad_node in (-1, 1, 99):
+            with pytest.raises(RuntimeError):
+                fc_uni.is_leaf_node(0, 0, bad_node)
+            with pytest.raises(RuntimeError):
+                fc_uni.node_leaf_values(0, 0, bad_node)
+            with pytest.raises(RuntimeError):
+                f1.is_leaf_node(0, bad_node)

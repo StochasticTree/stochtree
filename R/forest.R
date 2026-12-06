@@ -352,9 +352,6 @@ ForestSamples <- R6::R6Class(
     #' @param leaf_value Constant leaf value(s) to be fixed for each tree in the ensemble indexed by `forest_num`. Can be either a single number or a vector, depending on the forest's leaf dimension.
     set_root_leaves = function(forest_num, leaf_value) {
       stopifnot(!is.null(self$forest_container_ptr))
-      stopifnot(
-        num_samples_forest_container_cpp(self$forest_container_ptr) == 0
-      )
 
       # Set leaf values
       if (length(leaf_value) == 1) {
@@ -366,6 +363,7 @@ ForestSamples <- R6::R6Class(
         )
         set_leaf_value_forest_container_cpp(
           self$forest_container_ptr,
+          forest_num,
           leaf_value
         )
       } else if (length(leaf_value) > 1) {
@@ -377,6 +375,7 @@ ForestSamples <- R6::R6Class(
         )
         set_leaf_vector_forest_container_cpp(
           self$forest_container_ptr,
+          forest_num,
           leaf_value
         )
       } else {
@@ -632,11 +631,11 @@ ForestSamples <- R6::R6Class(
     #' @param num_features Total number of features in the training set
     get_granular_split_counts = function(num_features) {
       n_samples <- self$num_samples()
-      n_trees <- self$num_trees()
       output <- get_granular_split_count_array_forest_container_cpp(
         self$forest_container_ptr,
         num_features
       )
+      n_trees <- self$num_trees()
       dim(output) <- c(n_samples, n_trees, num_features)
       return(output)
     },
@@ -1454,7 +1453,11 @@ print.ForestSamples <- function(x, ...) {
   num_trees <- x$num_trees()
   is_leaf_constant <- x$is_leaf_constant()
   leaf_dimension <- x$leaf_dimension()
-  summary_message <- paste0(summary_message, num_trees, " trees with ")
+  if (num_trees < 0) {
+    summary_message <- paste0(summary_message, "varying numbers of trees with ")
+  } else {
+    summary_message <- paste0(summary_message, num_trees, " trees with ")
+  }
   if (is_leaf_constant) {
     summary_message <- paste0(summary_message, "a constant leaf model.")
   } else {

@@ -241,10 +241,6 @@ class ForestContainerCpp {
   ForestContainerCpp(int num_trees, int output_dimension = 1, bool is_leaf_constant = true, bool is_exponentiated = false) {
     // Initialize pointer to C++ ForestContainer class
     forest_samples_ = std::make_unique<StochTree::ForestContainer>(num_trees, output_dimension, is_leaf_constant, is_exponentiated);
-    num_trees_ = num_trees;
-    output_dimension_ = output_dimension;
-    is_leaf_constant_ = is_leaf_constant;
-    is_exponentiated_ = is_exponentiated;
   }
   ~ForestContainerCpp() {}
 
@@ -268,7 +264,15 @@ class ForestContainerCpp {
   }
 
   int NumTrees() {
-    return num_trees_;
+    return forest_samples_->NumTrees();
+  }
+
+  bool IsLeafConstant() {
+    return forest_samples_->IsLeafConstant();
+  }
+
+  bool IsExponentiated() {
+    return forest_samples_->IsExponentiated();
   }
 
   int NumSamples() {
@@ -384,7 +388,7 @@ class ForestContainerCpp {
   }
 
   void SetRootValue(int forest_num, double leaf_value) {
-    forest_samples_->InitializeRoot(leaf_value);
+    forest_samples_->SetLeafValue(forest_num, leaf_value);
   }
 
   void SetRootVector(int forest_num, py::array_t<double>& leaf_vector, int leaf_size) {
@@ -392,7 +396,7 @@ class ForestContainerCpp {
     for (int i = 0; i < leaf_size; i++) {
         leaf_vector_converted[i] = leaf_vector.at(i);
     }
-    forest_samples_->InitializeRoot(leaf_vector_converted);
+    forest_samples_->SetLeafVector(forest_num, leaf_vector_converted);
   }
 
   void InitializeRootValue(double val) {
@@ -482,6 +486,7 @@ class ForestContainerCpp {
     for (int i = 0; i < right_leaf_vector.size(); i++) right_leaf_vector_cast.at(i) = right_leaf_vector.at(i);
     StochTree::TreeEnsemble* ensemble = forest_samples_->GetEnsemble(forest_num);
     StochTree::Tree* tree = ensemble->GetTree(tree_num);
+    tree->CheckValidNodeId(leaf_num);
     if (!tree->IsLeaf(leaf_num)) {
       StochTree::Log::Fatal("leaf_num is not a leaf");
     }
@@ -498,6 +503,7 @@ class ForestContainerCpp {
     }
     StochTree::TreeEnsemble* ensemble = forest_samples_->GetEnsemble(forest_num);
     StochTree::Tree* tree = ensemble->GetTree(tree_num);
+    tree->CheckValidNodeId(leaf_num);
     if (!tree->IsLeaf(leaf_num)) {
       StochTree::Log::Fatal("leaf_num is not a leaf");
     }
@@ -561,9 +567,9 @@ class ForestContainerCpp {
       accessor(i) = 0;
     }
     int num_samples = forest_samples_->NumSamples();
-    int num_trees = forest_samples_->NumTrees();
     for (int i = 0; i < num_samples; i++) {
       StochTree::TreeEnsemble* ensemble = forest_samples_->GetEnsemble(i);
+      int num_trees = ensemble->NumTrees();
       for (int j = 0; j < num_trees; j++) {
         StochTree::Tree* tree = ensemble->GetTree(j);
         std::vector<int32_t> split_nodes = tree->GetInternalNodes();
@@ -580,6 +586,9 @@ class ForestContainerCpp {
   py::array_t<int> GetGranularSplitCounts(int num_features) {
     int num_samples = forest_samples_->NumSamples();
     int num_trees = forest_samples_->NumTrees();
+    if (num_trees < 0) {
+      StochTree::Log::Fatal("Cannot compute granular split count array when forests in container have differing tree counts");
+    }
     auto result = py::array_t<int>(py::detail::any_container<py::ssize_t>({num_samples,num_trees,num_features}));
     auto accessor = result.mutable_unchecked<3>();
     for (int i = 0; i < num_samples; i++) {
@@ -607,60 +616,70 @@ class ForestContainerCpp {
   bool IsLeafNode(int forest_id, int tree_id, int node_id) {
     StochTree::TreeEnsemble* ensemble = forest_samples_->GetEnsemble(forest_id);
     StochTree::Tree* tree = ensemble->GetTree(tree_id);
+    tree->CheckValidNodeId(node_id);
     return tree->IsLeaf(node_id);
   }
 
   bool IsNumericSplitNode(int forest_id, int tree_id, int node_id) {
     StochTree::TreeEnsemble* ensemble = forest_samples_->GetEnsemble(forest_id);
     StochTree::Tree* tree = ensemble->GetTree(tree_id);
+    tree->CheckValidNodeId(node_id);
     return tree->IsNumericSplitNode(node_id);
   }
 
   bool IsCategoricalSplitNode(int forest_id, int tree_id, int node_id) {
     StochTree::TreeEnsemble* ensemble = forest_samples_->GetEnsemble(forest_id);
     StochTree::Tree* tree = ensemble->GetTree(tree_id);
+    tree->CheckValidNodeId(node_id);
     return tree->IsCategoricalSplitNode(node_id);
   }
 
   int ParentNode(int forest_id, int tree_id, int node_id) {
     StochTree::TreeEnsemble* ensemble = forest_samples_->GetEnsemble(forest_id);
     StochTree::Tree* tree = ensemble->GetTree(tree_id);
+    tree->CheckValidNodeId(node_id);
     return tree->Parent(node_id);
   }
 
   int LeftChildNode(int forest_id, int tree_id, int node_id) {
     StochTree::TreeEnsemble* ensemble = forest_samples_->GetEnsemble(forest_id);
     StochTree::Tree* tree = ensemble->GetTree(tree_id);
+    tree->CheckValidNodeId(node_id);
     return tree->LeftChild(node_id);
   }
 
   int RightChildNode(int forest_id, int tree_id, int node_id) {
     StochTree::TreeEnsemble* ensemble = forest_samples_->GetEnsemble(forest_id);
     StochTree::Tree* tree = ensemble->GetTree(tree_id);
+    tree->CheckValidNodeId(node_id);
     return tree->RightChild(node_id);
   }
 
   int SplitIndex(int forest_id, int tree_id, int node_id) {
     StochTree::TreeEnsemble* ensemble = forest_samples_->GetEnsemble(forest_id);
     StochTree::Tree* tree = ensemble->GetTree(tree_id);
+    tree->CheckValidNodeId(node_id);
     return tree->SplitIndex(node_id);
   }
 
   int NodeDepth(int forest_id, int tree_id, int node_id) {
     StochTree::TreeEnsemble* ensemble = forest_samples_->GetEnsemble(forest_id);
     StochTree::Tree* tree = ensemble->GetTree(tree_id);
+    tree->CheckValidNodeId(node_id);
     return tree->GetDepth(node_id);
   }
 
   double SplitThreshold(int forest_id, int tree_id, int node_id) {
     StochTree::TreeEnsemble* ensemble = forest_samples_->GetEnsemble(forest_id);
     StochTree::Tree* tree = ensemble->GetTree(tree_id);
+    tree->CheckValidNodeId(node_id);
     return tree->Threshold(node_id);
   }
 
   py::array_t<int> SplitCategories(int forest_id, int tree_id, int node_id) {
     StochTree::TreeEnsemble* ensemble = forest_samples_->GetEnsemble(forest_id);
     StochTree::Tree* tree = ensemble->GetTree(tree_id);
+    tree->CheckValidNodeId(node_id);
     std::vector<std::uint32_t> raw_categories = tree->CategoryList(node_id);
     int num_categories = raw_categories.size();
     auto result = py::array_t<int>(py::detail::any_container<py::ssize_t>({num_categories}));
@@ -674,6 +693,7 @@ class ForestContainerCpp {
   py::array_t<double> NodeLeafValues(int forest_id, int tree_id, int node_id) {
     StochTree::TreeEnsemble* ensemble = forest_samples_->GetEnsemble(forest_id);
     StochTree::Tree* tree = ensemble->GetTree(tree_id);
+    tree->CheckValidNodeId(node_id);
     int num_outputs = tree->OutputDimension();
     auto result = py::array_t<double>(py::detail::any_container<py::ssize_t>({num_outputs}));
     auto accessor = result.mutable_unchecked<1>();
@@ -735,10 +755,6 @@ class ForestContainerCpp {
 
  private:
   std::unique_ptr<StochTree::ForestContainer> forest_samples_;
-  int num_trees_;
-  int output_dimension_;
-  bool is_leaf_constant_;
-  bool is_exponentiated_;
 };
 
 class ForestCpp {
@@ -746,10 +762,6 @@ class ForestCpp {
   ForestCpp(int num_trees, int output_dimension = 1, bool is_leaf_constant = true, bool is_exponentiated = false) {
     // Initialize pointer to C++ TreeEnsemble class
     forest_ = std::make_unique<StochTree::TreeEnsemble>(num_trees, output_dimension, is_leaf_constant, is_exponentiated);
-    num_trees_ = num_trees;
-    output_dimension_ = output_dimension;
-    is_leaf_constant_ = is_leaf_constant;
-    is_exponentiated_ = is_exponentiated;
   }
   ~ForestCpp() {}
 
@@ -772,14 +784,22 @@ class ForestCpp {
   }
 
   int NumTrees() {
-    return num_trees_;
+    return forest_->NumTrees();
+  }
+
+  bool IsLeafConstant() {
+    return forest_->IsLeafConstant();
+  }
+
+  bool IsExponentiated() {
+    return forest_->IsExponentiated();
   }
 
   int NumLeavesForest() {
     return forest_->NumLeaves();
   }
 
-  double SumLeafSquared(int forest_num) {
+  double SumLeafSquared() {
     return forest_->SumLeafSquared();
   }
 
@@ -859,6 +879,7 @@ class ForestCpp {
     }
     StochTree::TreeEnsemble* ensemble = forest_.get();
     StochTree::Tree* tree = ensemble->GetTree(tree_num);
+    tree->CheckValidNodeId(leaf_num);
     if (!tree->IsLeaf(leaf_num)) {
       StochTree::Log::Fatal("leaf_num is not a leaf");
     }
@@ -879,6 +900,7 @@ class ForestCpp {
     for (int i = 0; i < right_leaf_vector.size(); i++) right_leaf_vector_cast.at(i) = right_leaf_vector.at(i);
     StochTree::TreeEnsemble* ensemble = forest_.get();
     StochTree::Tree* tree = ensemble->GetTree(tree_num);
+    tree->CheckValidNodeId(leaf_num);
     if (!tree->IsLeaf(leaf_num)) {
       StochTree::Log::Fatal("leaf_num is not a leaf");
     }
@@ -945,7 +967,7 @@ class ForestCpp {
       StochTree::Tree* tree = forest_->GetTree(i);
       std::vector<int32_t> split_nodes = tree->GetInternalNodes();
       for (int j = 0; j < split_nodes.size(); j++) {
-        auto node_id = split_nodes.at(i);
+        auto node_id = split_nodes.at(j);
         auto split_feature = tree->SplitIndex(node_id);
         accessor(i,split_feature)++;
       }
@@ -955,51 +977,61 @@ class ForestCpp {
 
   bool IsLeafNode(int tree_id, int node_id) {
     StochTree::Tree* tree = forest_->GetTree(tree_id);
+    tree->CheckValidNodeId(node_id);
     return tree->IsLeaf(node_id);
   }
 
   bool IsNumericSplitNode(int tree_id, int node_id) {
     StochTree::Tree* tree = forest_->GetTree(tree_id);
+    tree->CheckValidNodeId(node_id);
     return tree->IsNumericSplitNode(node_id);
   }
 
   bool IsCategoricalSplitNode(int tree_id, int node_id) {
     StochTree::Tree* tree = forest_->GetTree(tree_id);
+    tree->CheckValidNodeId(node_id);
     return tree->IsCategoricalSplitNode(node_id);
   }
 
   int ParentNode(int tree_id, int node_id) {
     StochTree::Tree* tree = forest_->GetTree(tree_id);
+    tree->CheckValidNodeId(node_id);
     return tree->Parent(node_id);
   }
 
   int LeftChildNode(int tree_id, int node_id) {
     StochTree::Tree* tree = forest_->GetTree(tree_id);
+    tree->CheckValidNodeId(node_id);
     return tree->LeftChild(node_id);
   }
 
   int RightChildNode(int tree_id, int node_id) {
     StochTree::Tree* tree = forest_->GetTree(tree_id);
+    tree->CheckValidNodeId(node_id);
     return tree->RightChild(node_id);
   }
 
   int SplitIndex(int tree_id, int node_id) {
     StochTree::Tree* tree = forest_->GetTree(tree_id);
+    tree->CheckValidNodeId(node_id);
     return tree->SplitIndex(node_id);
   }
 
   int NodeDepth(int tree_id, int node_id) {
     StochTree::Tree* tree = forest_->GetTree(tree_id);
+    tree->CheckValidNodeId(node_id);
     return tree->GetDepth(node_id);
   }
 
   double SplitThreshold(int tree_id, int node_id) {
     StochTree::Tree* tree = forest_->GetTree(tree_id);
+    tree->CheckValidNodeId(node_id);
     return tree->Threshold(node_id);
   }
 
   py::array_t<int> SplitCategories(int tree_id, int node_id) {
     StochTree::Tree* tree = forest_->GetTree(tree_id);
+    tree->CheckValidNodeId(node_id);
     std::vector<std::uint32_t> raw_categories = tree->CategoryList(node_id);
     int num_categories = raw_categories.size();
     auto result = py::array_t<int>(py::detail::any_container<py::ssize_t>({num_categories}));
@@ -1012,6 +1044,7 @@ class ForestCpp {
 
   py::array_t<double> NodeLeafValues(int tree_id, int node_id) {
     StochTree::Tree* tree = forest_->GetTree(tree_id);
+    tree->CheckValidNodeId(node_id);
     int num_outputs = tree->OutputDimension();
     auto result = py::array_t<double>(py::detail::any_container<py::ssize_t>({num_outputs}));
     auto accessor = result.mutable_unchecked<1>();
@@ -1067,10 +1100,6 @@ class ForestCpp {
 
  private:
   std::unique_ptr<StochTree::TreeEnsemble> forest_;
-  int num_trees_;
-  int output_dimension_;
-  bool is_leaf_constant_;
-  bool is_exponentiated_;
 };
 
 class ForestSamplerCpp {
@@ -2198,14 +2227,28 @@ py::array_t<int> cppComputeForestContainerLeafIndices(ForestContainerCpp& forest
   double* covariate_data_ptr = const_cast<double*>(covariates.data());
   Eigen::Map<Eigen::Matrix<double, Eigen::Dynamic, Eigen::Dynamic, Eigen::ColMajor>> covariates_eigen(covariate_data_ptr, num_obs, num_covariates);
 
-  // Extract other output dimensions
-  int num_trees = forest_container.NumTrees();
+  // Convert forest_nums to std::vector and validate uniform tree counts across requested forests
   int num_samples = forest_nums.size();
-
-  // Convert forest_nums to std::vector
   std::vector<int> forest_indices(num_samples);
+  StochTree::ForestContainer* container = forest_container.GetContainer();
+  int total_samples = container->NumSamples();
+  int num_trees = 0;
   for (int i = 0; i < num_samples; i++) {
-    forest_indices[i] = forest_nums.at(i);
+    int idx = forest_nums.at(i);
+    if (idx < 0 || idx >= total_samples) {
+      StochTree::Log::Fatal("Forest index %d out of range [0, %d)", idx, total_samples);
+    }
+    forest_indices[i] = idx;
+    int ensemble_trees = container->GetEnsemble(idx)->NumTrees();
+    if (i == 0) {
+      num_trees = ensemble_trees;
+    } else if (ensemble_trees != num_trees) {
+      StochTree::Log::Fatal("Requested forests have differing tree counts (%d vs %d)", num_trees, ensemble_trees);
+    }
+  }
+  if (num_samples == 0) {
+    int container_trees = container->NumTrees();
+    num_trees = container_trees >= 0 ? container_trees : 0;
   }
 
   // Compute leaf indices
@@ -2390,11 +2433,14 @@ PYBIND11_MODULE(stochtree_cpp, m) {
     .def("MultiplyForest", &ForestContainerCpp::MultiplyForest)
     .def("OutputDimension", &ForestContainerCpp::OutputDimension)
     .def("NumTrees", &ForestContainerCpp::NumTrees)
+    .def("IsLeafConstant", &ForestContainerCpp::IsLeafConstant)
+    .def("IsExponentiated", &ForestContainerCpp::IsExponentiated)
     .def("NumSamples", &ForestContainerCpp::NumSamples)
     .def("DeleteSample", &ForestContainerCpp::DeleteSample)
     .def("Predict", &ForestContainerCpp::Predict)
     .def("PredictRaw", &ForestContainerCpp::PredictRaw)
     .def("PredictRawSingleForest", &ForestContainerCpp::PredictRawSingleForest)
+    .def("PredictRawSingleTree", &ForestContainerCpp::PredictRawSingleTree)
     .def("SetRootValue", &ForestContainerCpp::SetRootValue)
     .def("SetRootVector", &ForestContainerCpp::SetRootVector)
     .def("AdjustResidual", &ForestContainerCpp::AdjustResidual)
@@ -2441,6 +2487,8 @@ PYBIND11_MODULE(stochtree_cpp, m) {
     .def("MultiplyConstant", &ForestCpp::MultiplyConstant)
     .def("OutputDimension", &ForestCpp::OutputDimension)
     .def("NumTrees", &ForestCpp::NumTrees)
+    .def("IsLeafConstant", &ForestCpp::IsLeafConstant)
+    .def("IsExponentiated", &ForestCpp::IsExponentiated)
     .def("NumLeavesForest", &ForestCpp::NumLeavesForest)
     .def("SumLeafSquared", &ForestCpp::SumLeafSquared)
     .def("ResetRoot", &ForestCpp::ResetRoot)
@@ -2457,8 +2505,6 @@ PYBIND11_MODULE(stochtree_cpp, m) {
     .def("GetTreeSplitCounts", &ForestCpp::GetTreeSplitCounts)
     .def("GetOverallSplitCounts", &ForestCpp::GetOverallSplitCounts)
     .def("GetGranularSplitCounts", &ForestCpp::GetGranularSplitCounts)
-    .def("NumLeavesForest", &ForestCpp::NumLeavesForest)
-    .def("SumLeafSquared", &ForestCpp::SumLeafSquared)
     .def("IsLeafNode", &ForestCpp::IsLeafNode)
     .def("IsNumericSplitNode", &ForestCpp::IsNumericSplitNode)
     .def("IsCategoricalSplitNode", &ForestCpp::IsCategoricalSplitNode)
