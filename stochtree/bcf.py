@@ -1634,7 +1634,7 @@ class BCFModel:
                 )
                 if not np.array_equal(sigma_xi_init, np.diag(np.diag(sigma_xi_init))):
                     raise ValueError(
-                        "group_parameter_prior_cov must be a diagonal matrix"
+                        "group_parameter_prior_cov must be a diagonal matrix with no NaN values"
                     )
 
             sigma_xi_shape = rfx_variance_prior_shape

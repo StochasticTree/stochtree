@@ -1179,12 +1179,15 @@ class TestRandomEffects:
         pi = np.full(n, 0.5)
         y = np.repeat([-2.0, 0.0, 2.0], 10) + 0.5 * Z + 0.1 * np.sin(3.0 * idx)
 
+        int32_min = int(np.iinfo(np.int32).min)  # -2**31 = -2147483648
+        int32_max = int(np.iinfo(np.int32).max)  # 2**31 - 1 = 2147483647
+
         # Out-of-int32-range group IDs (positive overflow, 2^32 wrap collision, negative overflow, uint64)
         bad_arrays = [
             np.tile(np.array([1, 2, 3_000_000_000], dtype=np.int64), 10),
-            np.tile(np.array([1, 2, 2 + (1 << 32)], dtype=np.int64), 10),
-            np.tile(np.array([0, 1, -(1 << 31) - 1], dtype=np.int64), 10),
-            np.tile(np.array([0, 1, 1 << 31], dtype=np.uint64), 10),
+            np.tile(np.array([1, 2, 2 + 2**32], dtype=np.int64), 10),
+            np.tile(np.array([0, 1, int32_min - 1], dtype=np.int64), 10),
+            np.tile(np.array([0, 1, int32_max + 1], dtype=np.uint64), 10),
         ]
         for bad_groups in bad_arrays:
             with pytest.raises(ValueError, match="32-bit signed integer"):
@@ -1220,7 +1223,7 @@ class TestRandomEffects:
 
         # Valid int64 labels at int32 boundaries and (n, 1) 2D arrays work cleanly
         boundary_groups = np.repeat(
-            np.array([-(1 << 31), 0, (1 << 31) - 1], dtype=np.int64), 10
+            np.array([int32_min, 0, int32_max], dtype=np.int64), 10
         )
         m = BARTModel()
         m.sample(
@@ -1235,7 +1238,7 @@ class TestRandomEffects:
         )
         assert json.loads(m.to_json())["random_effects"]["random_effect_label_mapper_0"][
             "keys"
-        ] == [-(1 << 31), 0, (1 << 31) - 1]
+        ] == [int32_min, 0, int32_max]
         preds_1d = m.predict(X=X, rfx_group_ids=boundary_groups, terms="y_hat")
         preds_2d = m.predict(
             X=X, rfx_group_ids=boundary_groups.reshape(-1, 1), terms="y_hat"
@@ -1247,14 +1250,14 @@ class TestRandomEffects:
         with pytest.raises(ValueError, match="32-bit signed integer"):
             m.predict(
                 X=X[:2],
-                rfx_group_ids=np.array([0, 1 << 32], dtype=np.int64),
+                rfx_group_ids=np.array([0, 2**32], dtype=np.int64),
                 terms="rfx",
             )
         with pytest.raises(ValueError, match="32-bit signed integer"):
-            m.rfx_container.map_group_id_to_array_index(1 << 32)
+            m.rfx_container.map_group_id_to_array_index(2**32)
         with pytest.raises(ValueError, match="32-bit signed integer"):
             m.rfx_container.map_group_ids_to_array_indices(
-                np.array([0, 1 << 32], dtype=np.int64)
+                np.array([0, 2**32], dtype=np.int64)
             )
 
     def test_model_spec_ignores_user_rfx_basis(self):

@@ -705,7 +705,9 @@ class RandomEffectsModel:
                 "covariance must be a 2d numpy array with as many rows and columns as bases in the random effects model"
             )
         if not np.array_equal(covariance_, np.diag(np.diag(covariance_))):
-            raise ValueError("group_parameter_prior_cov must be a diagonal matrix")
+            raise ValueError(
+                "group_parameter_prior_cov must be a diagonal matrix with no NaN values"
+            )
         self.rfx_model_cpp.SetGroupParameterCovariance(covariance_)
 
     def set_variance_prior_shape(self, shape: float) -> None:

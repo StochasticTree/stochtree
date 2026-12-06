@@ -1739,7 +1739,9 @@ bcf <- function(
         any(is.na(sigma_xi_init)) ||
           any(sigma_xi_init[row(sigma_xi_init) != col(sigma_xi_init)] != 0)
       ) {
-        stop("group_parameter_prior_cov must be a diagonal matrix")
+        stop(
+          "group_parameter_prior_cov must be a diagonal matrix with no NULL or NA values"
+        )
       }
     }
 
