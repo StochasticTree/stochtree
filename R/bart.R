@@ -148,11 +148,11 @@ NULL
 #'
 #' @param random_effects_params (Optional) A list of random effects model parameters, each of which has a default value processed internally, so this argument list is optional.
 #'
-#'   - `model_spec` Specification of the random effects model. Options are "custom" and "intercept_only". If "custom" is specified, then a user-provided basis must be passed through `rfx_basis_train`. If "intercept_only" is specified, a random effects basis of all ones will be dispatched internally at sampling and prediction time. If "intercept_plus_treatment" is specified, a random effects basis that combines an "intercept" basis of all ones with the treatment variable (`Z_train`) will be dispatched internally at sampling and prediction time. Default: "custom". If "intercept_only" is specified, `rfx_basis_train` and `rfx_basis_test` (if provided) will be ignored.
-#'   - `working_parameter_prior_mean` Prior mean for the random effects "working parameter". Default: `NULL`. Must be a vector whose dimension matches the number of random effects bases, or a scalar value that will be expanded to a vector.
-#'   - `group_parameters_prior_mean` Prior mean for the random effects "group parameters." Default: `NULL`. Must be a vector whose dimension matches the number of random effects bases, or a scalar value that will be expanded to a vector.
+#'   - `model_spec` Specification of the random effects model. Options are "custom" and "intercept_only". If "custom" is specified, then a user-provided basis must be passed through `rfx_basis_train`. If "intercept_only" is specified, a random effects basis of all ones will be dispatched internally at sampling and prediction time. Default: "custom". If "intercept_only" is specified, `rfx_basis_train` and `rfx_basis_test` (if provided) will be ignored.
+#'   - `working_parameter_prior_mean` Starting value for the random effects "working parameter" in the sampler (its prior mean is zero). Default: `NULL` (initialized at zero). Must be a vector whose dimension matches the number of random effects bases, or a scalar value that will be expanded to a vector.
+#'   - `group_parameter_prior_mean` Deprecated and ignored; the random effects "group parameters" have a zero-mean prior and are initialized at zero. Default: `NULL`.
 #'   - `working_parameter_prior_cov` Prior covariance matrix for the random effects "working parameter." Default: `NULL`. Must be a square matrix whose dimension matches the number of random effects bases, or a scalar value that will be expanded to a diagonal matrix.
-#'   - `group_parameter_prior_cov` Prior covariance matrix for the random effects "group parameters." Default: `NULL`. Must be a square matrix whose dimension matches the number of random effects bases, or a scalar value that will be expanded to a diagonal matrix.
+#'   - `group_parameter_prior_cov` Starting value for the diagonal covariance matrix of the random effects "group parameters" (whose diagonal entries are sampled under independent inverse-gamma priors controlled by `variance_prior_shape` and `variance_prior_scale`). Default: `NULL` (initialized to the identity matrix). Must be a diagonal square matrix whose dimension matches the number of random effects bases, or a scalar value that will be expanded to a diagonal matrix.
 #'   - `variance_prior_shape` Shape parameter for the inverse gamma prior on the variance of the random effects "group parameter." Default: `1`.
 #'   - `variance_prior_scale` Scale parameter for the inverse gamma prior on the variance of the random effects "group parameter." Default: `1`.
 #'
@@ -341,6 +341,12 @@ bart <- function(
 
   # 4. RFX parameters
   rfx_model_spec <- rfx_params_updated$model_spec
+  if (
+    !is.character(rfx_model_spec) ||
+      !(rfx_model_spec %in% c("custom", "intercept_only"))
+  ) {
+    stop("rfx_model_spec must either be 'custom' or 'intercept_only'")
+  }
   rfx_working_parameter_prior_mean <- rfx_params_updated$working_parameter_prior_mean
   rfx_group_parameter_prior_mean <- rfx_params_updated$group_parameter_prior_mean
   rfx_working_parameter_prior_cov <- rfx_params_updated$working_parameter_prior_cov
@@ -895,10 +901,22 @@ bart <- function(
     if (link_is_cloglog) {
       stop("Random effects with a cloglog link are unsupported")
     }
+    if (any(is.na(rfx_group_ids_train))) {
+      stop("rfx_group_ids_train cannot contain any NA values")
+    }
+    if (length(rfx_group_ids_train) != nrow(X_train)) {
+      stop("X_train and rfx_group_ids_train must have the same number of observations")
+    }
     group_ids_factor <- factor(rfx_group_ids_train)
     rfx_group_ids_train <- as.integer(group_ids_factor)
     has_rfx <- TRUE
     if (!is.null(rfx_group_ids_test)) {
+      if (any(is.na(rfx_group_ids_test))) {
+        stop("rfx_group_ids_test cannot contain any NA values")
+      }
+      if ((!is.null(X_test)) && (length(rfx_group_ids_test) != nrow(X_test))) {
+        stop("X_test and rfx_group_ids_test must have the same number of observations")
+      }
       group_ids_factor_test <- factor(
         rfx_group_ids_test,
         levels = levels(group_ids_factor)
@@ -959,20 +977,22 @@ bart <- function(
   if (nrow(X_train) != length(y_train)) {
     stop("X_train and y_train must have the same number of observations")
   }
-  if (
-    (!is.null(rfx_basis_test)) &&
-      (ncol(rfx_basis_test) != ncol(rfx_basis_train))
-  ) {
-    stop(
-      "rfx_basis_train and rfx_basis_test must have the same number of columns"
-    )
-  }
-  if (!is.null(rfx_group_ids_train)) {
-    if (!is.null(rfx_group_ids_test)) {
-      if ((!is.null(rfx_basis_train)) && (is.null(rfx_basis_test))) {
-        stop(
-          "rfx_basis_train is provided but rfx_basis_test is not provided"
-        )
+  if (rfx_model_spec == "custom") {
+    if (
+      (!is.null(rfx_basis_test)) &&
+        (ncol(rfx_basis_test) != ncol(rfx_basis_train))
+    ) {
+      stop(
+        "rfx_basis_train and rfx_basis_test must have the same number of columns"
+      )
+    }
+    if (!is.null(rfx_group_ids_train)) {
+      if (!is.null(rfx_group_ids_test)) {
+        if ((!is.null(rfx_basis_train)) && (is.null(rfx_basis_test))) {
+          stop(
+            "rfx_basis_train is provided but rfx_basis_test is not provided"
+          )
+        }
       }
     }
   }
@@ -990,6 +1010,11 @@ bart <- function(
       has_basis_rfx <- TRUE
       num_basis_rfx <- ncol(rfx_basis_train)
     } else if (rfx_model_spec == "intercept_only") {
+      if (!is.null(rfx_basis_train)) {
+        warning(
+          "rfx_basis_train is ignored when rfx_model_spec = 'intercept_only'"
+        )
+      }
       rfx_basis_train <- matrix(
         rep(1, nrow(X_train)),
         nrow = nrow(X_train),
@@ -1014,6 +1039,11 @@ bart <- function(
         )
       }
     } else if (rfx_model_spec == "intercept_only") {
+      if (!is.null(rfx_basis_test)) {
+        warning(
+          "rfx_basis_test is ignored when rfx_model_spec = 'intercept_only'"
+        )
+      }
       rfx_basis_test <- matrix(
         rep(1, nrow(X_test)),
         nrow = nrow(X_test),
@@ -1498,19 +1528,12 @@ bart <- function(
       )
     }
 
-    if (is.null(rfx_group_parameter_prior_mean)) {
-      xi_init <- matrix(
-        rep(alpha_init, num_rfx_groups),
-        num_rfx_components,
-        num_rfx_groups
-      )
-    } else {
-      xi_init <- expand_dims_2d(
-        rfx_group_parameter_prior_mean,
-        num_rfx_components,
-        num_rfx_groups
+    if (!is.null(rfx_group_parameter_prior_mean)) {
+      warning(
+        "`group_parameter_prior_mean` is deprecated and has no effect; group parameters are initialized at zero under a zero-mean prior."
       )
     }
+    xi_init <- matrix(0, num_rfx_components, num_rfx_groups)
 
     if (is.null(rfx_working_parameter_prior_cov)) {
       sigma_alpha_init <- diag(1, num_rfx_components, num_rfx_components)
@@ -1528,6 +1551,14 @@ bart <- function(
         rfx_group_parameter_prior_cov,
         num_rfx_components
       )
+      if (
+        any(is.na(sigma_xi_init)) ||
+          any(sigma_xi_init[row(sigma_xi_init) != col(sigma_xi_init)] != 0)
+      ) {
+        stop(
+          "group_parameter_prior_cov must be a diagonal matrix with no NULL or NA values"
+        )
+      }
     }
 
     sigma_xi_shape <- rfx_variance_prior_shape
@@ -2764,6 +2795,12 @@ predict.bartmodel <- function(
 
   # Recode group IDs to integer vector (if passed as, for example, a vector of county names, etc...)
   if (!is.null(rfx_group_ids)) {
+    if (any(is.na(rfx_group_ids))) {
+      stop("rfx_group_ids cannot contain any NA values")
+    }
+    if (length(rfx_group_ids) != nrow(X)) {
+      stop("X and rfx_group_ids must have the same number of observations")
+    }
     rfx_unique_group_ids <- object$rfx_unique_group_ids
     group_ids_factor <- factor(rfx_group_ids, levels = rfx_unique_group_ids)
     if (sum(is.na(group_ids_factor)) > 0) {
@@ -2783,14 +2820,14 @@ predict.bartmodel <- function(
         )
       }
     } else if (object$model_params$rfx_model_spec == "intercept_only") {
-      # Only construct a basis if user-provided basis missing
-      if (is.null(rfx_basis)) {
-        rfx_basis <- matrix(
-          rep(1, nrow(X)),
-          nrow = nrow(X),
-          ncol = 1
-        )
+      if (!is.null(rfx_basis)) {
+        warning("rfx_basis is ignored when rfx_model_spec = 'intercept_only'")
       }
+      rfx_basis <- matrix(
+        rep(1, nrow(X)),
+        nrow = nrow(X),
+        ncol = 1
+      )
     }
   }
 

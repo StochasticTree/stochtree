@@ -184,27 +184,32 @@ computeContrastBCFModel <- function(
       "Random effect group labels (rfx_group_ids_1) must be provided for this model"
     )
   }
-  if ((object$model_params$has_rfx_basis) && (is.null(rfx_basis_0))) {
-    stop("Random effects basis (rfx_basis_0) must be provided for this model")
-  }
-  if ((object$model_params$has_rfx_basis) && (is.null(rfx_basis_1))) {
-    stop("Random effects basis (rfx_basis_1) must be provided for this model")
-  }
   if (
-    (object$model_params$num_rfx_basis > 0) &&
-      (ncol(rfx_basis_0) != object$model_params$num_rfx_basis)
+    object$model_params$has_rfx &&
+      (object$model_params$rfx_model_spec == "custom")
   ) {
-    stop(
-      "Random effects basis has a different dimension than the basis used to train this model"
-    )
-  }
-  if (
-    (object$model_params$num_rfx_basis > 0) &&
-      (ncol(rfx_basis_1) != object$model_params$num_rfx_basis)
-  ) {
-    stop(
-      "Random effects basis has a different dimension than the basis used to train this model"
-    )
+    if ((object$model_params$has_rfx_basis) && (is.null(rfx_basis_0))) {
+      stop("Random effects basis (rfx_basis_0) must be provided for this model")
+    }
+    if ((object$model_params$has_rfx_basis) && (is.null(rfx_basis_1))) {
+      stop("Random effects basis (rfx_basis_1) must be provided for this model")
+    }
+    if (
+      (object$model_params$num_rfx_basis > 0) &&
+        (ncol(rfx_basis_0) != object$model_params$num_rfx_basis)
+    ) {
+      stop(
+        "Random effects basis has a different dimension than the basis used to train this model"
+      )
+    }
+    if (
+      (object$model_params$num_rfx_basis > 0) &&
+        (ncol(rfx_basis_1) != object$model_params$num_rfx_basis)
+    ) {
+      stop(
+        "Random effects basis has a different dimension than the basis used to train this model"
+      )
+    }
   }
 
   # Predict for the control arm
@@ -620,9 +625,6 @@ sampleBCFPosteriorPredictive <- function(
           "A user-provided basis (`rfx_basis`) must be provided when the model was sampled with a random effects model spec set to 'custom'"
         )
       }
-    }
-
-    if (!is.null(rfx_basis)) {
       if (!is.matrix(rfx_basis)) {
         stop("'rfx_basis' must be a matrix")
       }
@@ -1168,9 +1170,6 @@ computeBCFPosteriorInterval <- function(
           "A user-provided basis (`rfx_basis`) must be provided when the model was sampled with a random effects model spec set to 'custom'"
         )
       }
-    }
-
-    if (!is.null(rfx_basis)) {
       if (!is.matrix(rfx_basis)) {
         stop("'rfx_basis' must be a matrix")
       }

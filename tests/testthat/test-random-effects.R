@@ -883,3 +883,337 @@ test_that("Unseen random effects group IDs raise errors without mutating label m
   unseen_ds <- createRandomEffectsDataset(unseen_groups, matrix(1.0, nrow = 5, ncol = 1))
   expect_error(rfx_model$predict(unseen_ds, rfx_tracker))
 })
+
+test_that("Model spec intercept_only and intercept_plus_treatment ignore user rfx_basis", {
+  skip_on_cran()
+
+  set.seed(12)
+  n <- 60
+  X <- matrix(runif(n * 3), nrow = n, ncol = 3)
+  Z <- as.numeric(seq_len(n) %% 2 == 0)
+  pi_vec <- rep(0.5, n)
+  group <- rep(1:4, each = n / 4)
+  extra_basis <- matrix(rnorm(n * 2), nrow = n, ncol = 2)
+  slopes <- c(-2.0, -1.0, 1.0, 2.0)
+  y <- X[, 1] + 0.5 * Z + slopes[group] * extra_basis[, 1] + 0.1 * rnorm(n)
+
+  X_tr <- X[1:48, ]
+  X_te <- X[49:60, ]
+  Z_tr <- Z[1:48]
+  Z_te <- Z[49:60]
+  pi_tr <- pi_vec[1:48]
+  pi_te <- pi_vec[49:60]
+  y_tr <- y[1:48]
+  g_tr <- group[1:48]
+  g_te <- group[49:60]
+  b_tr <- extra_basis[1:48, ]
+  b_te <- extra_basis[49:60, ]
+
+  # 1. bart() with model_spec = "intercept_only" ignores rfx_basis_train (even without rfx_basis_test)
+  bart_ref <- bart(
+    X_train = X_tr,
+    y_train = y_tr,
+    X_test = X_te,
+    rfx_group_ids_train = g_tr,
+    rfx_group_ids_test = g_te,
+    num_gfr = 2,
+    num_burnin = 0,
+    num_mcmc = 4,
+    general_params = list(random_seed = 21),
+    random_effects_params = list(model_spec = "intercept_only")
+  )
+  expect_warning(
+    bart_with_basis <- bart(
+      X_train = X_tr,
+      y_train = y_tr,
+      X_test = X_te,
+      rfx_group_ids_train = g_tr,
+      rfx_group_ids_test = g_te,
+      rfx_basis_train = b_tr,
+      num_gfr = 2,
+      num_burnin = 0,
+      num_mcmc = 4,
+      general_params = list(random_seed = 21),
+      random_effects_params = list(model_spec = "intercept_only")
+    ),
+    "rfx_basis_train is ignored"
+  )
+  expect_equal(bart_with_basis$y_hat_train, bart_ref$y_hat_train)
+  expect_equal(bart_with_basis$y_hat_test, bart_ref$y_hat_test)
+  expect_equal(
+    predict(bart_with_basis, X = X_tr, rfx_group_ids = g_tr, terms = "y_hat"),
+    bart_ref$y_hat_train
+  )
+  expect_warning(
+    bart_pred_ignored <- predict(
+      bart_with_basis,
+      X = X_tr,
+      rfx_group_ids = g_tr,
+      rfx_basis = b_tr,
+      terms = "y_hat"
+    ),
+    "rfx_basis is ignored"
+  )
+  expect_equal(bart_pred_ignored, bart_ref$y_hat_train)
+
+  # 2. bcf() with model_spec = "intercept_only" and "intercept_plus_treatment"
+  for (spec in c("intercept_only", "intercept_plus_treatment")) {
+    bcf_ref <- bcf(
+      X_train = X_tr,
+      Z_train = Z_tr,
+      y_train = y_tr,
+      propensity_train = pi_tr,
+      X_test = X_te,
+      Z_test = Z_te,
+      propensity_test = pi_te,
+      rfx_group_ids_train = g_tr,
+      rfx_group_ids_test = g_te,
+      num_gfr = 2,
+      num_burnin = 0,
+      num_mcmc = 4,
+      general_params = list(random_seed = 33, propensity_covariate = "none"),
+      random_effects_params = list(model_spec = spec)
+    )
+    expect_warning(
+      bcf_with_basis <- bcf(
+        X_train = X_tr,
+        Z_train = Z_tr,
+        y_train = y_tr,
+        propensity_train = pi_tr,
+        X_test = X_te,
+        Z_test = Z_te,
+        propensity_test = pi_te,
+        rfx_group_ids_train = g_tr,
+        rfx_group_ids_test = g_te,
+        rfx_basis_train = b_tr[, 1, drop = FALSE],
+        num_gfr = 2,
+        num_burnin = 0,
+        num_mcmc = 4,
+        general_params = list(random_seed = 33, propensity_covariate = "none"),
+        random_effects_params = list(model_spec = spec)
+      ),
+      "rfx_basis_train is ignored"
+    )
+    expect_equal(bcf_with_basis$y_hat_train, bcf_ref$y_hat_train)
+    expect_equal(bcf_with_basis$y_hat_test, bcf_ref$y_hat_test)
+    expect_equal(
+      predict(
+        bcf_with_basis,
+        X = X_tr,
+        Z = Z_tr,
+        propensity = pi_tr,
+        rfx_group_ids = g_tr,
+        terms = "y_hat"
+      ),
+      bcf_ref$y_hat_train
+    )
+    expect_warning(
+      bcf_pred_ignored <- predict(
+        bcf_with_basis,
+        X = X_tr,
+        Z = Z_tr,
+        propensity = pi_tr,
+        rfx_group_ids = g_tr,
+        rfx_basis = b_tr,
+        terms = "y_hat"
+      ),
+      "rfx_basis is ignored"
+    )
+    expect_equal(bcf_pred_ignored, bcf_ref$y_hat_train)
+    expect_no_error(
+      computeContrastBCFModel(
+        bcf_with_basis,
+        X_0 = X_te,
+        X_1 = X_te,
+        Z_0 = rep(0, nrow(X_te)),
+        Z_1 = rep(1, nrow(X_te)),
+        propensity_0 = pi_te,
+        propensity_1 = pi_te,
+        rfx_group_ids_0 = g_te,
+        rfx_group_ids_1 = g_te
+      )
+    )
+  }
+})
+
+test_that("Random effects prior parameter validation and zero group initialization", {
+  skip_on_cran()
+
+  set.seed(19)
+  n <- 60
+  X <- matrix(runif(n * 2), nrow = n, ncol = 2)
+  Z <- as.numeric(seq_len(n) %% 2 == 0)
+  pi_vec <- rep(0.5, n)
+  group <- rep(1:3, each = n / 3)
+  basis <- cbind(1, rnorm(n))
+  y <- 0.5 * X[, 1] + 1.2 * Z + 0.2 * rnorm(n)
+
+  non_diag_cov <- matrix(c(2.0, 0.5, 0.5, 3.0), nrow = 2, ncol = 2)
+  diag_cov <- diag(c(2.0, 3.0))
+
+  expect_error(
+    bart(
+      X_train = X,
+      y_train = y,
+      rfx_group_ids_train = group,
+      rfx_basis_train = basis,
+      num_gfr = 0,
+      num_burnin = 0,
+      num_mcmc = 2,
+      random_effects_params = list(group_parameter_prior_cov = non_diag_cov)
+    ),
+    "diagonal"
+  )
+  expect_error(
+    bcf(
+      X_train = X,
+      Z_train = Z,
+      y_train = y,
+      propensity_train = pi_vec,
+      rfx_group_ids_train = group,
+      rfx_basis_train = basis,
+      num_gfr = 0,
+      num_burnin = 0,
+      num_mcmc = 2,
+      general_params = list(propensity_covariate = "none"),
+      random_effects_params = list(
+        model_spec = "custom",
+        group_parameter_prior_cov = non_diag_cov
+      )
+    ),
+    "diagonal"
+  )
+  expect_error(
+    bcf(
+      X_train = X,
+      Z_train = Z,
+      y_train = y,
+      propensity_train = pi_vec,
+      rfx_group_ids_train = group,
+      num_gfr = 0,
+      num_burnin = 0,
+      num_mcmc = 2,
+      general_params = list(propensity_covariate = "none"),
+      random_effects_params = list(
+        model_spec = "intercept_plus_treatment",
+        group_parameter_prior_cov = non_diag_cov
+      )
+    ),
+    "diagonal"
+  )
+
+  low_level_2 <- createRandomEffectsModel(2, 3)
+  expect_error(low_level_2$set_group_parameter_cov(non_diag_cov), "diagonal")
+  expect_no_error(low_level_2$set_group_parameter_cov(diag_cov))
+
+  # 1x1 matrix with non-unit variance (tests R 1x1 diag edge case)
+  low_level_1 <- createRandomEffectsModel(1, 3)
+  expect_no_error(low_level_1$set_group_parameter_cov(matrix(3.0, 1, 1)))
+
+  # Deprecated group_parameter_prior_mean warns and has no effect
+  bcf_base <- bcf(
+    X_train = X,
+    Z_train = Z,
+    y_train = y,
+    propensity_train = pi_vec,
+    rfx_group_ids_train = group,
+    rfx_basis_train = basis,
+    num_gfr = 0,
+    num_burnin = 0,
+    num_mcmc = 4,
+    general_params = list(random_seed = 41, propensity_covariate = "none"),
+    random_effects_params = list(
+      working_parameter_prior_mean = c(5.0, 5.0),
+      group_parameter_prior_cov = diag_cov
+    )
+  )
+  expect_warning(
+    bcf_depr <- bcf(
+      X_train = X,
+      Z_train = Z,
+      y_train = y,
+      propensity_train = pi_vec,
+      rfx_group_ids_train = group,
+      rfx_basis_train = basis,
+      num_gfr = 0,
+      num_burnin = 0,
+      num_mcmc = 4,
+      general_params = list(random_seed = 41, propensity_covariate = "none"),
+      random_effects_params = list(
+        working_parameter_prior_mean = c(5.0, 5.0),
+        group_parameter_prior_mean = c(10.0, -10.0),
+        group_parameter_prior_cov = diag_cov
+      )
+    ),
+    "group_parameter_prior_mean"
+  )
+  expect_equal(bcf_depr$y_hat_train, bcf_base$y_hat_train)
+  expect_equal(bcf_depr$tau_hat_train, bcf_base$tau_hat_train)
+
+  # NA and length-mismatched rfx_group_ids are rejected across high- and low-level R APIs
+  group_with_na <- group
+  group_with_na[3] <- NA_integer_
+  expect_error(
+    bart(
+      X_train = X,
+      y_train = y,
+      rfx_group_ids_train = group_with_na,
+      num_gfr = 0,
+      num_burnin = 0,
+      num_mcmc = 2,
+      random_effects_params = list(model_spec = "intercept_only")
+    ),
+    "cannot contain any NA"
+  )
+  expect_error(
+    bart(
+      X_train = X,
+      y_train = y,
+      rfx_group_ids_train = group[-1],
+      num_gfr = 0,
+      num_burnin = 0,
+      num_mcmc = 2,
+      random_effects_params = list(model_spec = "intercept_only")
+    ),
+    "same number of observations"
+  )
+  expect_error(
+    bcf(
+      X_train = X,
+      Z_train = Z,
+      y_train = y,
+      propensity_train = pi_vec,
+      rfx_group_ids_train = group_with_na,
+      num_gfr = 0,
+      num_burnin = 0,
+      num_mcmc = 2,
+      general_params = list(propensity_covariate = "none"),
+      random_effects_params = list(model_spec = "intercept_only")
+    ),
+    "cannot contain any NA"
+  )
+  expect_error(
+    predict(
+      bcf_base,
+      X = X,
+      Z = Z,
+      propensity = pi_vec,
+      rfx_group_ids = group_with_na,
+      rfx_basis = basis,
+      terms = "rfx"
+    ),
+    "cannot contain any NA"
+  )
+  expect_error(
+    createRandomEffectsDataset(group_with_na, basis),
+    "cannot contain any NA"
+  )
+  expect_error(
+    createRandomEffectsTracker(group_with_na),
+    "cannot contain any NA"
+  )
+  expect_error(
+    bcf_base$rfx_samples$predict(group_with_na, basis),
+    "cannot contain any NA"
+  )
+})

@@ -236,7 +236,13 @@ RandomEffectSamples <- R6::R6Class(
         self$rfx_container_ptr
       )
       num_groups = rfx_container_num_groups_cpp(self$rfx_container_ptr)
-      rfx_group_ids_int <- as.integer(rfx_group_ids)
+      if (any(is.na(rfx_group_ids))) {
+        stop("rfx_group_ids cannot contain any NA values")
+      }
+      rfx_group_ids_int <- suppressWarnings(as.integer(rfx_group_ids))
+      if (any(is.na(rfx_group_ids_int))) {
+        stop("rfx_group_ids must fit in a 32-bit signed integer")
+      }
       stopifnot(sum(abs(rfx_group_ids_int - rfx_group_ids)) < 1e-6)
       stopifnot(sum(!(rfx_group_ids %in% self$training_group_ids)) == 0)
       stopifnot(ncol(rfx_basis) == num_components)
@@ -361,6 +367,9 @@ RandomEffectsTracker <- R6::R6Class(
     #' @param rfx_group_indices Integer indices indicating groups used to define random effects
     #' @return A new `RandomEffectsTracker` object.
     initialize = function(rfx_group_indices) {
+      if (any(is.na(rfx_group_indices))) {
+        stop("rfx_group_indices cannot contain any NA values")
+      }
       # Initialize
       self$rfx_tracker_ptr <- rfx_tracker_cpp(rfx_group_indices)
     }
@@ -502,6 +511,11 @@ RandomEffectsModel <- R6::R6Class(
       stopifnot(is.matrix(value))
       stopifnot(nrow(value) == self$num_components)
       stopifnot(ncol(value) == self$num_components)
+      if (any(is.na(value)) || any(value[row(value) != col(value)] != 0)) {
+        stop(
+          "group_parameter_prior_cov must be a diagonal matrix with no NULL or NA values"
+        )
+      }
       rfx_model_set_group_parameter_covariance_cpp(
         self$rfx_model_ptr,
         value
