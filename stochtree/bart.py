@@ -2119,6 +2119,14 @@ class BARTModel:
         -------
         Dict of numpy arrays for each prediction term, or a simple numpy array if a single term is requested.
         """
+        # Check the model is valid
+        if not self.is_sampled():
+            msg = (
+                "This BARTModel instance has not yet been sampled. Call 'sample' with "
+                "appropriate arguments before using this model."
+            )
+            raise NotSampledError(msg)
+
         # Handle mean function scale
         if not isinstance(scale, str):
             raise ValueError("scale must be a string")
@@ -2219,14 +2227,6 @@ class BARTModel:
             raise ValueError(
                 "scale = 'class' is only supported when requesting a single 'y_hat' term"
             )
-
-        # Check the model is valid
-        if not self.is_sampled():
-            msg = (
-                "This BARTModel instance is not fitted yet. Call 'fit' with "
-                "appropriate arguments before using this model."
-            )
-            raise NotSampledError(msg)
 
         # Data checks
         if not isinstance(X, pd.DataFrame) and not isinstance(X, np.ndarray):
@@ -2541,6 +2541,14 @@ class BARTModel:
         -------
         Array, either 1d or 2d depending on whether type = "mean" or "posterior".
         """
+        # Check the model is valid
+        if not self.is_sampled():
+            msg = (
+                "This BARTModel instance has not yet been sampled. Call 'sample' with "
+                "appropriate arguments before using this model."
+            )
+            raise NotSampledError(msg)
+
         # Handle mean function scale
         if not isinstance(scale, str):
             raise ValueError("scale must be a string")
@@ -2572,14 +2580,6 @@ class BARTModel:
             raise ValueError(
                 "Contrast cannot be computed as the model does not have a mean forest or random effects term"
             )
-
-        # Check the model is valid
-        if not self.is_sampled():
-            msg = (
-                "This BARTModel instance is not fitted yet. Call 'fit' with "
-                "appropriate arguments before using this model."
-            )
-            raise NotSampledError(msg)
 
         # Data checks
         if not isinstance(X_0, pd.DataFrame) and not isinstance(X_0, np.ndarray):
@@ -2684,7 +2684,11 @@ class BARTModel:
         """
         # Check the provided model object
         if not self.is_sampled():
-            raise ValueError("Model has not yet been sampled")
+            msg = (
+                "This BARTModel instance has not yet been sampled. Call 'sample' with "
+                "appropriate arguments before using this model."
+            )
+            raise NotSampledError(msg)
 
         # Handle mean function scale
         if not isinstance(scale, str):
@@ -2842,7 +2846,11 @@ class BARTModel:
         """
         # Check the provided model object
         if not self.is_sampled():
-            raise ValueError("Model has not yet been sampled")
+            msg = (
+                "This BARTModel instance has not yet been sampled. Call 'sample' with "
+                "appropriate arguments before using this model."
+            )
+            raise NotSampledError(msg)
 
         rng = (
             np.random.default_rng(random_seed)
@@ -3050,10 +3058,10 @@ class BARTModel:
         str
             JSON string representing model metadata (hyperparameters), sampled parameters, and sampled forests
         """
-        if not self.is_sampled:
+        if not self.is_sampled():
             msg = (
                 "This BARTModel instance has not yet been sampled. "
-                "Call 'fit' with appropriate arguments before using this model."
+                "Call 'sample' with appropriate arguments before using this model."
             )
             raise NotSampledError(msg)
 
@@ -3567,7 +3575,7 @@ class BARTModel:
         bool
             `True` if a BART model has been sampled, `False` otherwise
         """
-        return self.sampled
+        return getattr(self, "sampled", False)
 
     def has_term(self, term: str) -> bool:
         """
@@ -3583,6 +3591,12 @@ class BARTModel:
         bool
             `True` if the model includes the specified term, `False` otherwise
         """
+        if not self.is_sampled():
+            msg = (
+                "This BARTModel instance has not yet been sampled. Call 'sample' with "
+                "appropriate arguments before using this model."
+            )
+            raise NotSampledError(msg)
         if term == "mean_forest":
             return self.include_mean_forest
         elif term == "variance_forest":
@@ -3623,6 +3637,13 @@ class BARTModel:
             If the underlying parameter is vector-valued, this will be (`parameter_dimension` x `num_samples`) matrix, and if the underlying
             parameter is multidimensional, this will be an array of dimension (`parameter_dimension_1` x `parameter_dimension_2` x ... x `num_samples`).
         """
+        if not self.is_sampled():
+            msg = (
+                "This BARTModel instance has not yet been sampled. Call 'sample' with "
+                "appropriate arguments before using this model."
+            )
+            raise NotSampledError(msg)
+
         if term in ["sigma2", "global_error_scale", "sigma2_global"]:
             if self.sample_sigma2_global:
                 return self.global_var_samples
@@ -3696,6 +3717,14 @@ class BARTModel:
         -------
         None
         """
+        if not self.is_sampled():
+            warnings.warn(
+                "This BARTModel instance has not yet been sampled. "
+                "Call 'sample' with appropriate arguments before summarizing this model."
+            )
+            print(str(self))
+            return None
+
         # First, print the BART model
         output_str = "BART Model Summary:\n"
         output_str += "-------------------\n"
@@ -3786,7 +3815,7 @@ class BARTModel:
         print(output_str)
 
     def __str__(self) -> str:
-        if not self.sampled:
+        if not self.is_sampled():
             return "Empty BARTModel() object: not yet sampled"
         else:
             model_terms = []

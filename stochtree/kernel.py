@@ -10,6 +10,7 @@ from stochtree_cpp import (
 from .bart import BARTModel
 from .bcf import BCFModel
 from .forest import ForestContainer
+from .utils import NotSampledError
 
 
 def compute_forest_leaf_indices(
@@ -70,12 +71,22 @@ def compute_forest_leaf_indices(
             "model_object must be one of BARTModel, BCFModel, or ForestContainer"
         )
     if isinstance(model_object, BARTModel):
+        if not model_object.is_sampled():
+            raise NotSampledError(
+                "This BARTModel instance has not yet been sampled. Call 'sample' with "
+                "appropriate arguments before using this model."
+            )
         model_type = "bart"
         if forest_type is None:
             raise ValueError(
                 "forest_type must be specified for a BARTModel model_type (either set to 'mean' or 'variance')"
             )
     elif isinstance(model_object, BCFModel):
+        if not model_object.is_sampled():
+            raise NotSampledError(
+                "This BCFModel instance has not yet been sampled. Call 'sample' with "
+                "appropriate arguments before using this model."
+            )
         model_type = "bcf"
         if forest_type is None:
             raise ValueError(
@@ -224,12 +235,22 @@ def compute_forest_max_leaf_index(
             "model_object must be one of BARTModel, BCFModel, or ForestContainer"
         )
     if isinstance(model_object, BARTModel):
+        if not model_object.is_sampled():
+            raise NotSampledError(
+                "This BARTModel instance has not yet been sampled. Call 'sample' with "
+                "appropriate arguments before using this model."
+            )
         model_type = "bart"
         if forest_type is None:
             raise ValueError(
                 "forest_type must be specified for a BARTModel model_type (either set to 'mean' or 'variance')"
             )
     elif isinstance(model_object, BCFModel):
+        if not model_object.is_sampled():
+            raise NotSampledError(
+                "This BCFModel instance has not yet been sampled. Call 'sample' with "
+                "appropriate arguments before using this model."
+            )
         model_type = "bcf"
         if forest_type is None:
             raise ValueError(

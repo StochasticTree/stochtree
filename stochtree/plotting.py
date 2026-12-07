@@ -6,6 +6,7 @@ import numpy as np
 import matplotlib.pyplot as plt
 from .bart import BARTModel
 from .bcf import BCFModel
+from .utils import NotSampledError
 
 
 def _validate_inputs(model: Union[BARTModel, BCFModel], term: str) -> None:
@@ -33,6 +34,11 @@ def _validate_inputs(model: Union[BARTModel, BCFModel], term: str) -> None:
     ]
     if not isinstance(model, BARTModel) and not isinstance(model, BCFModel):
         raise ValueError("Unsupported model type.")
+    if not model.is_sampled():
+        raise NotSampledError(
+            f"This {type(model).__name__} instance has not yet been sampled. Call 'sample' with "
+            "appropriate arguments before using this model."
+        )
     if not isinstance(term, str):
         raise ValueError("Term must be a string.")
     if isinstance(model, BARTModel):

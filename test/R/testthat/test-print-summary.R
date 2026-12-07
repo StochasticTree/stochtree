@@ -1,3 +1,21 @@
+test_that("Uninitialized RandomEffectSamples print and method guards", {
+  rfx <- RandomEffectSamples$new()
+  out <- capture.output(res <- print(rfx))
+  expect_identical(res, rfx)
+  expect_true(any(grepl(
+    "Empty RandomEffectSamples object: not yet initialized",
+    out,
+    fixed = TRUE
+  )))
+  expect_error(rfx$num_samples(), "not yet been initialized")
+  expect_error(rfx$num_components(), "not yet been initialized")
+  expect_error(rfx$num_groups(), "not yet been initialized")
+  expect_error(rfx$extract_parameter_samples(), "not yet been initialized")
+  expect_error(rfx$extract_label_mapping(), "not yet been initialized")
+  expect_error(rfx$delete_sample(0), "not yet been initialized")
+  expect_error(rfx$predict(c(1L, 2L)), "not yet been initialized")
+})
+
 test_that("BART print method", {
   skip_on_cran()
 

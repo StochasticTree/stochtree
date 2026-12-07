@@ -1,11 +1,22 @@
 import io
+import warnings
 from contextlib import redirect_stdout
 
 import numpy as np
 import pytest
 from sklearn.model_selection import train_test_split
 
-from stochtree import BARTModel, BCFModel, OutcomeModel
+from stochtree import (
+    BARTModel,
+    BCFModel,
+    CovariatePreprocessor,
+    NotSampledError,
+    OutcomeModel,
+    RandomEffectsContainer,
+    compute_forest_leaf_indices,
+    compute_forest_max_leaf_index,
+    plot_parameter_trace,
+)
 
 
 @pytest.fixture(scope="module")
@@ -55,9 +66,116 @@ def bcf_data():
     }
 
 
+class TestUnfittedGuards:
+    def test_unfitted_bart_methods_raise_not_sampled_error(self):
+        X = np.zeros((4, 2))
+        model = BARTModel()
+        assert not model.is_sampled()
+
+        with pytest.raises(NotSampledError, match="BARTModel"):
+            model.predict(X)
+        with pytest.raises(NotSampledError, match="BARTModel"):
+            model.predict(X, scale="probability")
+        with pytest.raises(NotSampledError, match="BARTModel"):
+            model.compute_contrast(X, X)
+        with pytest.raises(NotSampledError, match="BARTModel"):
+            model.compute_posterior_interval(terms="y_hat", X=X)
+        with pytest.raises(NotSampledError, match="BARTModel"):
+            model.sample_posterior_predictive(X=X)
+        with pytest.raises(NotSampledError, match="BARTModel"):
+            model.to_json()
+        with pytest.raises(NotSampledError, match="BARTModel"):
+            model.has_term("mean_forest")
+        with pytest.raises(NotSampledError, match="BARTModel"):
+            model.extract_parameter("sigma2")
+        with pytest.raises(NotSampledError, match="BARTModel"):
+            plot_parameter_trace(model, "sigma2")
+        with pytest.raises(NotSampledError, match="BARTModel"):
+            compute_forest_leaf_indices(model, X, "mean")
+        with pytest.raises(NotSampledError, match="BARTModel"):
+            compute_forest_max_leaf_index(model, "mean")
+
+    def test_unfitted_bcf_methods_raise_not_sampled_error(self):
+        X = np.zeros((4, 2))
+        Z = np.array([0.0, 1.0, 0.0, 1.0])
+        model = BCFModel()
+        assert not model.is_sampled()
+
+        with pytest.raises(NotSampledError, match="BCFModel"):
+            model.predict(X, Z)
+        with pytest.raises(NotSampledError, match="BCFModel"):
+            model.predict(X, Z, scale="probability")
+        with pytest.raises(NotSampledError, match="BCFModel"):
+            model.compute_contrast(X, X, Z, Z)
+        with pytest.raises(NotSampledError, match="BCFModel"):
+            model.compute_posterior_interval(terms="y_hat", X=X, Z=Z)
+        with pytest.raises(NotSampledError, match="BCFModel"):
+            model.sample_posterior_predictive(X=X, Z=Z)
+        with pytest.raises(NotSampledError, match="BCFModel"):
+            model.to_json()
+        with pytest.raises(NotSampledError, match="BCFModel"):
+            model.has_term("mu")
+        with pytest.raises(NotSampledError, match="BCFModel"):
+            model.has_term("variance_forest")
+        with pytest.raises(NotSampledError, match="BCFModel"):
+            model.extract_parameter("sigma2")
+        with pytest.raises(NotSampledError, match="BCFModel"):
+            plot_parameter_trace(model, "sigma2")
+        with pytest.raises(NotSampledError, match="BCFModel"):
+            compute_forest_leaf_indices(model, X, "prognostic")
+        with pytest.raises(NotSampledError, match="BCFModel"):
+            compute_forest_max_leaf_index(model, "prognostic")
+
+    def test_uninitialized_random_effects_container_str_and_guards(self):
+        rfx = RandomEffectsContainer()
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            assert "Empty RandomEffectsContainer()" in str(rfx)
+            assert "Empty RandomEffectsContainer()" in repr(rfx)
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                print(rfx)
+            assert "Empty RandomEffectsContainer()" in buf.getvalue()
+
+        with pytest.raises(NotSampledError, match="RandomEffectsContainer"):
+            rfx.num_samples()
+        with pytest.raises(NotSampledError, match="RandomEffectsContainer"):
+            rfx.num_components()
+        with pytest.raises(NotSampledError, match="RandomEffectsContainer"):
+            rfx.num_groups()
+        with pytest.raises(NotSampledError, match="RandomEffectsContainer"):
+            rfx.delete_sample(0)
+        with pytest.raises(NotSampledError, match="RandomEffectsContainer"):
+            rfx.predict(np.array([1, 2], dtype=np.int32), np.ones((2, 1)))
+        with pytest.raises(NotSampledError, match="RandomEffectsContainer"):
+            rfx.extract_parameter_samples()
+        with pytest.raises(NotSampledError, match="RandomEffectsContainer"):
+            rfx.map_group_id_to_array_index(1)
+        with pytest.raises(NotSampledError, match="RandomEffectsContainer"):
+            rfx.map_group_ids_to_array_indices(np.array([1, 2], dtype=np.int32))
+
+    def test_unfitted_covariate_preprocessor_guards(self):
+        cp = CovariatePreprocessor()
+        X = np.zeros((4, 2))
+        with pytest.raises(NotSampledError):
+            cp.transform(X)
+        with pytest.raises(NotSampledError):
+            cp.fetch_original_feature_indices()
+        with pytest.raises(NotSampledError):
+            cp.to_json()
+
+
 class TestBARTModelStr:
     def test_unsampled_model(self):
-        assert "Empty BARTModel()" in str(BARTModel())
+        model = BARTModel()
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            assert "Empty BARTModel()" in str(model)
+            assert "Empty BARTModel()" in repr(model)
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                print(model)
+            assert "Empty BARTModel()" in buf.getvalue()
 
     def test_one_model_term(self, bart_data):
         """Mean forest only (no global variance, no leaf scale): 1 model term."""
@@ -303,6 +421,15 @@ class TestBARTModelStr:
 
 
 class TestBARTModelSummary:
+    def test_unsampled_summary_warns_and_exits_gracefully(self):
+        model = BARTModel()
+        buf = io.StringIO()
+        with pytest.warns(UserWarning, match="not yet been sampled"):
+            with redirect_stdout(buf):
+                res = model.summary()
+        assert res is None
+        assert "Empty BARTModel()" in buf.getvalue()
+
     def test_sigma2_and_leaf_scale_sampled(self, bart_data):
         """With sigma2_global and sigma2_leaf both sampled, both appear in the summary."""
         model = BARTModel()
@@ -409,7 +536,15 @@ class TestBARTModelSummary:
 
 class TestBCFModelStr:
     def test_unsampled_model(self):
-        assert "Empty BCFModel()" in str(BCFModel())
+        model = BCFModel()
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            assert "Empty BCFModel()" in str(model)
+            assert "Empty BCFModel()" in repr(model)
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                print(model)
+            assert "Empty BCFModel()" in buf.getvalue()
 
     def test_default_model(self, bcf_data):
         """Binary treatment, user propensity, default coding (defaults): 2 base terms."""
@@ -572,6 +707,15 @@ class TestBCFModelStr:
 
 
 class TestBCFModelSummary:
+    def test_unsampled_summary_warns_and_exits_gracefully(self):
+        model = BCFModel()
+        buf = io.StringIO()
+        with pytest.warns(UserWarning, match="not yet been sampled"):
+            with redirect_stdout(buf):
+                res = model.summary()
+        assert res is None
+        assert "Empty BCFModel()" in buf.getvalue()
+
     def test_sigma2_and_leaf_scales_and_adaptive_coding(self, bcf_data):
         """sigma^2, both leaf scales, and adaptive coding parameters all appear when sampled."""
         model = BCFModel()
