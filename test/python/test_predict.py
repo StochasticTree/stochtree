@@ -1599,9 +1599,8 @@ class TestPredict:
         assert set(np.unique(ppd1)).issubset({0, 1})
 
     def test_bart_binary_posterior_predictive_observation_alignment(self):
-        rng = np.random.default_rng(0)
-        n = 120
-        X = rng.uniform(size=(n, 2))
+        n = 6
+        X = np.linspace(0.05, 0.95, n).reshape(-1, 1)
         y = (X[:, 0] > 0.5).astype(int)
 
         for link in ["probit", "cloglog"]:
@@ -1609,31 +1608,42 @@ class TestPredict:
             m.sample(
                 X_train=X,
                 y_train=y,
-                num_gfr=0,
-                num_burnin=20,
-                num_mcmc=50,
+                num_gfr=2,
+                num_burnin=0,
+                num_mcmc=4,
+                mean_forest_params={"num_trees": 5, "min_samples_leaf": 1},
                 general_params={
-                    "random_seed": 1,
                     "outcome_model": OutcomeModel("binary", link),
                 },
             )
-            probs = m.predict(X=X, terms="y_hat", scale="probability", type="mean")
+            probs_post = m.predict(
+                X=X, terms="y_hat", scale="probability", type="posterior"
+            )
+            assert probs_post.shape == (n, 4)
 
+            # Exact observation-aligned np.repeat draw check (#435)
+            ppd_seed = int(np.random.default_rng().integers(1, 1_000_000))
             ppd_multi = m.sample_posterior_predictive(
-                X=X, num_draws_per_sample=20, random_seed=0
+                X=X, num_draws_per_sample=3, random_seed=ppd_seed
             )
-            assert ppd_multi.shape == (n, 50, 20)
-            np.testing.assert_allclose(
-                ppd_multi.mean(axis=(1, 2)), probs, atol=0.08
+            expected_multi = (
+                np.random.default_rng(ppd_seed)
+                .binomial(1, np.repeat(probs_post.ravel(), 3))
+                .reshape(n, 4, 3)
             )
+            assert ppd_multi.shape == (n, 4, 3)
+            np.testing.assert_array_equal(ppd_multi, expected_multi)
 
             ppd_default = m.sample_posterior_predictive(
-                X=X, num_draws_per_sample=None, random_seed=0
+                X=X, num_draws_per_sample=None, random_seed=ppd_seed
             )
-            assert ppd_default.shape == (n, 50, 20)
-            np.testing.assert_allclose(
-                ppd_default.mean(axis=(1, 2)), probs, atol=0.08
+            mult_default = ppd_default.shape[2]
+            expected_default = (
+                np.random.default_rng(ppd_seed)
+                .binomial(1, np.repeat(probs_post.ravel(), mult_default))
+                .reshape(n, 4, mult_default)
             )
+            np.testing.assert_array_equal(ppd_default, expected_default)
 
     def test_posterior_predictive_fixed_sigma2_outcome_scale(self):
         rng = np.random.default_rng(2026)

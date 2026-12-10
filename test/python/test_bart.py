@@ -2052,35 +2052,48 @@ class TestBARTKeepDropVars:
         assert models[2].y_hat_train[n - 1].mean() > 20.0
 
     def test_variance_forest_rfx_and_weight_preservation(self):
-        # 1. Regression test for #457: random effects posterior SD must reflect
-        # the variance forest's learned noise scale rather than fixed sigma2_init (~sd(y)^2).
-        num_groups = 10
-        group_size = 10
-        n = num_groups * group_size
-        group = np.repeat(np.arange(num_groups, dtype=int), group_size)
-        idx = np.arange(1, n + 1, dtype=float)
-        X = np.column_stack([np.sin(idx), np.cos(idx)])
-        group_effects = np.linspace(-3.0, 3.0, num_groups)
-        y = group_effects[group] + 0.05 * np.sin(7.0 * idx)
+        # 1. Regression test for #457: 1-step MCMC RFX draw uses variance-forest weights
+        # exp(f_v(x_i)) (~1e-6) rather than fixed sigma2_init (1e4).
+        # With sigma2_init=1e4 and exp(f_v)~1e-6, effective variance is ~0.01 (group precision
+        # 10/0.01 + 1 = 1001, posterior mean ~ +-4.995). Without #457, unweighted variance 1e4
+        # gives group precision 10/1e4 + 1 = 1.001 (shrinking group means to +-0.005).
+        n = 20
+        group = np.repeat(np.array([0, 1], dtype=int), n // 2)
+        X = np.linspace(0.0, 1.0, n).reshape(-1, 1)
+        y = np.where(group == 0, -5.0, 5.0)
 
         m = BARTModel()
         m.sample(
             X_train=X,
             y_train=y,
             rfx_group_ids_train=group,
-            num_gfr=5,
-            num_burnin=60,
-            num_mcmc=60,
-            general_params={"random_seed": 1, "num_chains": 2},
-            mean_forest_params={"num_trees": 10},
-            variance_forest_params={"num_trees": 10},
-            random_effects_params={"model_spec": "intercept_only"},
+            num_gfr=0,
+            num_burnin=0,
+            num_mcmc=1,
+            general_params={
+                "standardize": False,
+                "sigma2_init": 1e4,
+            },
+            mean_forest_params={"num_trees": 0},
+            variance_forest_params={
+                "num_trees": 1,
+                "alpha": 0.0,
+                "var_forest_leaf_init": 1e-6,
+                "var_forest_prior_shape": 1e6,
+                "var_forest_prior_scale": 1.0,
+            },
+            random_effects_params={
+                "model_spec": "intercept_only",
+                "working_parameter_prior_mean": np.array([1.0]),
+                "working_parameter_prior_cov": np.array([[1.0]]),
+                "group_parameter_prior_cov": np.array([[1.0]]),
+                "variance_prior_shape": 1e6,
+                "variance_prior_scale": 1e6,
+            },
         )
+        assert float(m.sigma2_x_train[0, 0]) < 0.02
         rfx = m.predict(X=X, rfx_group_ids=group, terms="rfx")
-        b = rfx[::group_size]
-        diff_sd = (b[1:] - b[0]).std(axis=1).mean()
-        # Before #457, diff_sd was ~sd(y)*sqrt(2/10) ~ 0.85; true noise gives ~0.02
-        assert diff_sd < 0.15
+        assert float(rfx[n - 1, 0] - rfx[0, 0]) > 9.5
 
         # 2. Low-level prepare_for_sampler with leaf_model=3 preserves existing variance weights
         X_small = np.zeros((3, 1))
@@ -2110,7 +2123,7 @@ class TestBARTKeepDropVars:
 
         # 1. #460 + warm-start-node-order: default num_gfr=5, omitted warmstart_sample_num,
         # num_chains > 5, and variance forest warm-start (is_mean_model=False)
-        n = 150
+        n = 40
         idx = np.arange(1, n + 1, dtype=float)
         X = np.column_stack([np.sin(idx), np.cos(idx), (idx / n)])
         f = 3.0 * X[:, 2] - 1.5
@@ -2124,24 +2137,37 @@ class TestBARTKeepDropVars:
                 X_train=X,
                 y_train=y,
                 num_gfr=0,
-                num_burnin=30,
-                num_mcmc=15,
-                general_params={"random_seed": 1},
-                mean_forest_params={"num_trees": 10},
-                variance_forest_params={"num_trees": 10},
+                num_burnin=5,
+                num_mcmc=3,
+                mean_forest_params={"num_trees": 5, "min_samples_leaf": 2},
+                variance_forest_params={"num_trees": 5, "min_samples_leaf": 2},
             )
         js = prev.to_json()
 
+        pair_seed = int(np.random.default_rng().integers(1, 1_000_000))
         fresh = BARTModel()
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
             fresh.sample(
                 X_train=X,
                 y_train=y,
-                num_mcmc=10,
-                general_params={"random_seed": 2},
-                mean_forest_params={"num_trees": 10},
-                variance_forest_params={"num_trees": 10},
+                num_mcmc=3,
+                general_params={"random_seed": pair_seed},
+                mean_forest_params={"num_trees": 5, "min_samples_leaf": 2},
+                variance_forest_params={"num_trees": 5, "min_samples_leaf": 2},
+            )
+
+        continued_1 = BARTModel()
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            continued_1.sample(
+                X_train=X,
+                y_train=y,
+                num_mcmc=3,
+                previous_model_json=js,
+                general_params={"random_seed": pair_seed, "num_chains": 1},
+                mean_forest_params={"num_trees": 5, "min_samples_leaf": 2},
+                variance_forest_params={"num_trees": 5, "min_samples_leaf": 2},
             )
 
         continued = BARTModel()
@@ -2149,48 +2175,57 @@ class TestBARTKeepDropVars:
             continued.sample(
                 X_train=X,
                 y_train=y,
-                num_mcmc=10,
+                num_mcmc=3,
                 previous_model_json=js,
-                general_params={"random_seed": 2, "num_chains": 6},
-                mean_forest_params={"num_trees": 10},
-                variance_forest_params={"num_trees": 10},
+                general_params={"random_seed": pair_seed, "num_chains": 6},
+                mean_forest_params={"num_trees": 5, "min_samples_leaf": 2},
+                variance_forest_params={"num_trees": 5, "min_samples_leaf": 2},
             )
         assert continued.num_gfr == 0
-        assert continued.y_hat_train.shape == (n, 60)
-        assert not np.array_equal(continued.y_hat_train[:, :10], fresh.y_hat_train)
-        rmse_continued = float(np.sqrt(np.mean((continued.y_hat_train.mean(axis=1) - f) ** 2)))
-        assert rmse_continued < 0.35
+        assert continued.y_hat_train.shape == (n, 18)
+        assert not np.array_equal(continued.y_hat_train[:, :3], fresh.y_hat_train)
+        # Chain 0 of the 6-chain warm-start matches a standalone 1-chain warm-start identically
+        np.testing.assert_allclose(
+            continued.y_hat_train[:, :3], continued_1.y_hat_train, rtol=0, atol=1e-12
+        )
+        np.testing.assert_allclose(
+            continued.sigma2_x_train[:, :3],
+            continued_1.sigma2_x_train,
+            rtol=0,
+            atol=1e-12,
+        )
 
         # 2. leaf-scale-init (#461): 2D sigma2_leaf_init is not mutated, and cold multi-chain
         # runs (num_gfr=0, num_chains > 1) reset sigma2_leaf to sigma2_leaf_init on each chain.
-        # With large sigma2_init=1000 and sigma2_leaf_init=1000, iter 0 draws large root leaves
-        # (scale > 2.0) before shrinking toward sigma2_leaf_scale/sigma2_leaf_shape (~1e-4).
-        init_arr = np.array([[1000.0]])
+        # With sigma2_init=1e8 and sigma2_leaf_init=1e6 under IG(1000, 1) with 30 zero-split
+        # trees, iter 0 draws 30 root leaves from N(0, 1e6) so draw 0 ~ 1e6*(30/2)/1015 ~ 1.5e4,
+        # while by iter 4 it shrinks < 0.05.
+        init_arr = np.array([[1e6]])
         m_chains = BARTModel()
         m_chains.sample(
             X_train=X[:20],
-            y_train=np.zeros(20) + np.linspace(-0.1, 0.1, 20),
+            y_train=np.linspace(-0.1, 0.1, 20),
             num_gfr=0,
             num_burnin=0,
-            num_mcmc=15,
+            num_mcmc=5,
             general_params={
-                "random_seed": 3,
+                "standardize": False,
                 "num_chains": 3,
                 "sample_sigma2_global": False,
-                "sigma2_init": 1000.0,
+                "sigma2_init": 1e8,
             },
             mean_forest_params={
-                "num_trees": 20,
-                "alpha": 1e-12,
-                "sigma2_leaf_shape": 10.0,
-                "sigma2_leaf_scale": 0.001,
+                "num_trees": 30,
+                "alpha": 0.0,
+                "sigma2_leaf_shape": 1000.0,
+                "sigma2_leaf_scale": 1.0,
                 "sigma2_leaf_init": init_arr,
             },
         )
-        assert init_arr[0, 0] == 1000.0
-        draws = m_chains.leaf_scale_samples.reshape(3, 15)
-        assert draws[0, -1] < 0.05 and draws[1, -1] < 0.05
-        assert draws[0, 0] > 2.0 and draws[1, 0] > 2.0 and draws[2, 0] > 2.0
+        assert init_arr[0, 0] == 1e6
+        draws = m_chains.leaf_scale_samples.reshape(3, 5)
+        assert np.all(draws[:2, -1] < 0.05)
+        assert np.all(draws[:, 0] > 500.0)
 
 
 class TestBARTCloglog:
@@ -2256,28 +2291,47 @@ class TestBARTCloglog:
         assert rmse_ord < 0.16
 
     def test_cloglog_chain_resets_and_json_warmstart(self):
-        X, _, _, _, _, y_bin, y_ord = self._simulate_cloglog_data(n=200, seed=0)
+        X, _, _, _, _, y_bin, y_ord = self._simulate_cloglog_data(n=80, seed=0)
+        rng_seeds = np.random.default_rng()
 
         # 1. GFR -> MCMC multi-chain reset with keep_gfr=True
+        seed_gfr = int(rng_seeds.integers(1, 1_000_000))
+        m_gfr_mcmc_1 = BARTModel()
+        m_gfr_mcmc_1.sample(
+            X_train=X,
+            y_train=y_ord,
+            num_gfr=3,
+            num_burnin=0,
+            num_mcmc=4,
+            general_params={
+                "outcome_model": OutcomeModel(outcome="ordinal", link="cloglog"),
+                "keep_gfr": True,
+                "num_chains": 1,
+                "random_seed": seed_gfr,
+            },
+            mean_forest_params={"num_trees": 20},
+        )
         m_gfr_mcmc = BARTModel()
         m_gfr_mcmc.sample(
             X_train=X,
             y_train=y_ord,
-            num_gfr=5,
+            num_gfr=3,
             num_burnin=0,
-            num_mcmc=10,
+            num_mcmc=4,
             general_params={
                 "outcome_model": OutcomeModel(outcome="ordinal", link="cloglog"),
                 "keep_gfr": True,
                 "num_chains": 2,
-                "random_seed": 1,
+                "random_seed": seed_gfr,
             },
-            mean_forest_params={"num_trees": 50},
+            mean_forest_params={"num_trees": 20},
         )
-        assert m_gfr_mcmc.y_hat_train.shape == (200, 25)
+        assert m_gfr_mcmc.y_hat_train.shape == (80, 11)
         assert np.all(np.isfinite(m_gfr_mcmc.y_hat_train))
         assert np.all(np.isfinite(m_gfr_mcmc.cloglog_cutpoint_samples))
-        assert np.max(np.abs(m_gfr_mcmc.y_hat_train[:, [5, 15]])) < 12.0
+        np.testing.assert_allclose(
+            m_gfr_mcmc.y_hat_train[:, :7], m_gfr_mcmc_1.y_hat_train, rtol=0, atol=1e-12
+        )
 
         # 2. previous_model_json warm-start & JSON prediction round-trip (binary & ordinal)
         for outcome_type, y_curr in (("binary", y_bin), ("ordinal", y_ord)):
@@ -2285,14 +2339,13 @@ class TestBARTCloglog:
             src.sample(
                 X_train=X,
                 y_train=y_curr,
-                num_gfr=5,
+                num_gfr=3,
                 num_burnin=0,
-                num_mcmc=5,
+                num_mcmc=3,
                 general_params={
                     "outcome_model": OutcomeModel(outcome=outcome_type, link="cloglog"),
-                    "random_seed": 2,
                 },
-                mean_forest_params={"num_trees": 50},
+                mean_forest_params={"num_trees": 20},
             )
             src_json = src.to_json()
             reloaded = BARTModel()
@@ -2304,6 +2357,25 @@ class TestBARTCloglog:
                 atol=1e-12,
             )
 
+            seed_warm = int(rng_seeds.integers(1, 1_000_000))
+            warm_1 = BARTModel()
+            with pytest.warns(UserWarning, match="previous_model_warmstart_sample_num"):
+                warm_1.sample(
+                    X_train=X,
+                    y_train=y_curr,
+                    num_gfr=0,
+                    num_burnin=0,
+                    num_mcmc=3,
+                    previous_model_json=src_json,
+                    general_params={
+                        "outcome_model": OutcomeModel(
+                            outcome=outcome_type, link="cloglog"
+                        ),
+                        "num_chains": 1,
+                        "random_seed": seed_warm,
+                    },
+                    mean_forest_params={"num_trees": 20},
+                )
             warm = BARTModel()
             with pytest.warns(UserWarning, match="previous_model_warmstart_sample_num"):
                 warm.sample(
@@ -2311,38 +2383,58 @@ class TestBARTCloglog:
                     y_train=y_curr,
                     num_gfr=0,
                     num_burnin=0,
-                    num_mcmc=5,
+                    num_mcmc=3,
                     previous_model_json=src_json,
                     general_params={
                         "outcome_model": OutcomeModel(
                             outcome=outcome_type, link="cloglog"
                         ),
-                        "random_seed": 3,
+                        "num_chains": 2,
+                        "random_seed": seed_warm,
                     },
-                    mean_forest_params={"num_trees": 50},
+                    mean_forest_params={"num_trees": 20},
                 )
-            assert warm.y_hat_train.shape == (200, 5)
+            assert warm.y_hat_train.shape == (80, 6)
             assert np.all(np.isfinite(warm.y_hat_train))
-            assert np.max(np.abs(warm.y_hat_train)) < 12.0
+            np.testing.assert_allclose(
+                warm.y_hat_train[:, :3], warm_1.y_hat_train, rtol=0, atol=1e-12
+            )
 
         # 3. Multi-chain cold root reset (num_gfr=0)
+        seed_cold = int(rng_seeds.integers(1, 1_000_000))
+        m_cold_1 = BARTModel()
+        m_cold_1.sample(
+            X_train=X,
+            y_train=y_ord,
+            num_gfr=0,
+            num_burnin=3,
+            num_mcmc=4,
+            general_params={
+                "outcome_model": OutcomeModel(outcome="ordinal", link="cloglog"),
+                "num_chains": 1,
+                "random_seed": seed_cold,
+            },
+            mean_forest_params={"num_trees": 20},
+        )
         m_cold = BARTModel()
         m_cold.sample(
             X_train=X,
             y_train=y_ord,
             num_gfr=0,
-            num_burnin=5,
-            num_mcmc=10,
+            num_burnin=3,
+            num_mcmc=4,
             general_params={
                 "outcome_model": OutcomeModel(outcome="ordinal", link="cloglog"),
                 "num_chains": 2,
-                "random_seed": 4,
+                "random_seed": seed_cold,
             },
-            mean_forest_params={"num_trees": 50},
+            mean_forest_params={"num_trees": 20},
         )
-        assert m_cold.y_hat_train.shape == (200, 20)
+        assert m_cold.y_hat_train.shape == (80, 8)
         assert np.all(np.isfinite(m_cold.y_hat_train))
-        assert np.max(np.abs(m_cold.y_hat_train)) < 12.0
+        np.testing.assert_allclose(
+            m_cold.y_hat_train[:, :4], m_cold_1.y_hat_train, rtol=0, atol=1e-12
+        )
 
     def test_cloglog_validation_and_low_level_prepare(self):
         rng = np.random.default_rng(0)
@@ -2544,27 +2636,28 @@ class TestBARTCloglog:
         )
         assert np.all(np.isfinite(m_one_lvl.y_hat_train))
 
-        # 4. GFR splits on two-valued non-integer and negative covariates
-        idx = np.arange(n)
-        X_bin = np.column_stack([
-            np.where(idx % 2 == 0, 0.2, 0.7),
-            np.where(idx < n // 2, -1.6, 0.6),
-        ])
-        f_bin = 3.0 * (X_bin[:, 0] > 0.5) - 2.0 * (X_bin[:, 1] > 0.0)
-        y_bin = f_bin + 0.02 * np.sin(idx.astype(float))
-        m_bin = BARTModel()
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore")
-            m_bin.sample(
-                X_train=X_bin,
-                y_train=y_bin,
-                num_gfr=10,
+        # 4. GFR splits on two-valued non-integer and negative covariates (exact 1-tree cutpoint check)
+        for low_val, high_val in ((0.2, 0.7), (-1.6, 0.6)):
+            X_two = np.where(np.arange(n) < n // 2, low_val, high_val).reshape(-1, 1)
+            y_two = np.where(np.arange(n) < n // 2, -5.0, 5.0)
+            m_two = BARTModel()
+            m_two.sample(
+                X_train=X_two,
+                y_train=y_two,
+                num_gfr=1,
+                num_burnin=0,
                 num_mcmc=0,
-                general_params={"random_seed": 19},
-                mean_forest_params={"num_trees": 20},
+                general_params={"keep_gfr": True},
+                mean_forest_params={
+                    "num_trees": 1,
+                    "max_depth": 1,
+                    "min_samples_leaf": 1,
+                },
             )
-        rmse_bin = float(np.sqrt(np.mean((m_bin.y_hat_train[:, -1] - f_bin) ** 2)))
-        assert rmse_bin < 0.2
+            assert not m_two.forest_container_mean.is_leaf_node(0, 0, 0)
+            assert m_two.forest_container_mean.node_split_threshold(
+                0, 0, 0
+            ) == pytest.approx(low_val, abs=1e-12)
 
         # 5. Upfront validation errors (before sampling)
         X_num = np.column_stack([x, (c % 3).astype(float)])
@@ -2607,59 +2700,87 @@ class TestBARTCloglog:
     def test_cloglog_class_label_offset_and_probit_extreme_eta(self):
         import json
 
-        # 1. cloglog-class-label-offset (#461): 0-based ordinal (0,1,2) and 1-based binary (1,2)
-        n = 90
+        # 1. cloglog-class-label-offset (#461): exact shift invariance between 0-based and 1-based labels
+        n = 30
         x0 = np.linspace(0.01, 0.99, n)
         X = np.column_stack([x0, np.sin(2.0 * np.pi * x0)])
         y_ord0 = np.digitize(x0, [1.0 / 3.0, 2.0 / 3.0]).astype(float)  # 0, 1, 2
-        y_bin1 = ((y_ord0 > 0).astype(float) + 1.0)  # 1, 2
+        y_bin0 = (y_ord0 > 0).astype(float)  # 0, 1
+        rng_seeds = np.random.default_rng()
 
-        for outcome_type, y_vec, expected_vals in (
+        for outcome_type, y0, expected_0 in (
             ("ordinal", y_ord0, [0, 1, 2]),
-            ("ordinal", y_ord0 + 1.0, [1, 2, 3]),
-            ("binary", y_bin1 - 1.0, [0, 1]),
-            ("binary", y_bin1, [1, 2]),
+            ("binary", y_bin0, [0, 1]),
         ):
-            m = BARTModel()
-            m.sample(
+            pair_seed = int(rng_seeds.integers(1, 1_000_000))
+            ppd_seed = int(rng_seeds.integers(1, 1_000_000))
+            m0 = BARTModel()
+            m0.sample(
                 X_train=X,
-                y_train=y_vec,
-                num_gfr=5,
-                num_burnin=10,
-                num_mcmc=15,
+                y_train=y0,
+                num_gfr=2,
+                num_burnin=0,
+                num_mcmc=3,
                 general_params={
-                    "random_seed": 1,
+                    "random_seed": pair_seed,
                     "outcome_model": OutcomeModel(outcome=outcome_type, link="cloglog"),
                 },
-                mean_forest_params={"num_trees": 25},
+                mean_forest_params={"num_trees": 10},
             )
-            classes = m.predict(X=X, terms="y_hat", scale="class")
-            ppd = m.sample_posterior_predictive(
-                X=X, num_draws_per_sample=2, random_seed=7
-            )
-            assert set(np.unique(classes).tolist()).issubset(set(expected_vals))
-            assert set(np.unique(ppd).tolist()).issubset(set(expected_vals))
-            assert float(np.mean(classes == y_vec[:, None])) > 0.85
-
-            # JSON round-trip (single and string-list) preserves cloglog_min_label
-            js = m.to_json()
-            m_rt = BARTModel()
-            m_rt.from_json(js)
-            np.testing.assert_array_equal(
-                m_rt.predict(X=X, terms="y_hat", scale="class"), classes
-            )
-            m_list = BARTModel()
-            m_list.from_json_string_list([js])
-            np.testing.assert_array_equal(
-                m_list.predict(X=X, terms="y_hat", scale="class"), classes
+            m1 = BARTModel()
+            m1.sample(
+                X_train=X,
+                y_train=y0 + 1.0,
+                num_gfr=2,
+                num_burnin=0,
+                num_mcmc=3,
+                general_params={
+                    "random_seed": pair_seed,
+                    "outcome_model": OutcomeModel(outcome=outcome_type, link="cloglog"),
+                },
+                mean_forest_params={"num_trees": 10},
             )
 
-            # Backward compatibility when cloglog_min_label is absent from legacy JSON
-            raw = json.loads(js)
-            del raw["cloglog_min_label"]
-            m_legacy = BARTModel()
-            m_legacy.from_json(json.dumps(raw))
-            assert m_legacy.cloglog_min_label == (1 if outcome_type == "ordinal" else 0)
+            # Linear predictors and probabilities match identically; class & PPD labels shift by exact +1
+            np.testing.assert_allclose(m1.y_hat_train, m0.y_hat_train, rtol=0, atol=1e-12)
+            np.testing.assert_allclose(
+                m1.predict(X=X, terms="y_hat", scale="probability"),
+                m0.predict(X=X, terms="y_hat", scale="probability"),
+                rtol=0,
+                atol=1e-12,
+            )
+            classes_0 = m0.predict(X=X, terms="y_hat", scale="class")
+            classes_1 = m1.predict(X=X, terms="y_hat", scale="class")
+            ppd_0 = m0.sample_posterior_predictive(
+                X=X, num_draws_per_sample=2, random_seed=ppd_seed
+            )
+            ppd_1 = m1.sample_posterior_predictive(
+                X=X, num_draws_per_sample=2, random_seed=ppd_seed
+            )
+            assert set(np.unique(classes_0).tolist()).issubset(set(expected_0))
+            np.testing.assert_array_equal(classes_1, classes_0 + 1)
+            np.testing.assert_array_equal(ppd_1, ppd_0 + 1)
+
+            for m, classes in ((m0, classes_0), (m1, classes_1)):
+                js = m.to_json()
+                m_rt = BARTModel()
+                m_rt.from_json(js)
+                np.testing.assert_array_equal(
+                    m_rt.predict(X=X, terms="y_hat", scale="class"), classes
+                )
+                m_list = BARTModel()
+                m_list.from_json_string_list([js])
+                np.testing.assert_array_equal(
+                    m_list.predict(X=X, terms="y_hat", scale="class"), classes
+                )
+
+                raw = json.loads(js)
+                del raw["cloglog_min_label"]
+                m_legacy = BARTModel()
+                m_legacy.from_json(json.dumps(raw))
+                assert m_legacy.cloglog_min_label == (
+                    1 if outcome_type == "ordinal" else 0
+                )
 
         # 2. Direct unit tests of _sample_probit_latent on moderate and extreme eta
         from scipy.stats import norm

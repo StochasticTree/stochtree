@@ -1562,9 +1562,9 @@ test_that("Cloglog BART default GFR+MCMC accuracy, chain resets, and JSON warm-s
   expect_true(all(is.finite(prob_ord)))
   expect_lt(sqrt(mean((prob_ord[, 1] - p0)^2)), 0.16)
 
-  # 2. All three MCMC chain-reset paths + JSON warm-start & round-trip (n = 200)
+  # 2. All three MCMC chain-reset paths + JSON warm-start & round-trip (n = 80)
   set.seed(0)
-  n_ws <- 200
+  n_ws <- 80
   X_ws <- matrix(runif(n_ws * p), ncol = p)
   lam_ws <- 1.5 * sin(2 * pi * X_ws[, 1]) + X_ws[, 2] - 0.5
   s0_ws <- exp(-exp(lam_ws))
@@ -1575,42 +1575,61 @@ test_that("Cloglog BART default GFR+MCMC accuracy, chain resets, and JSON warm-s
   u_ord_ws <- runif(n_ws)
   y_ord_ws <- ifelse(u_ord_ws < p0_ws, 0, ifelse(u_ord_ws < p0_ws + p1_ws, 1, 2))
 
+  set.seed(NULL)
+  seed_gfr <- sample.int(1000000L, 1L)
+  seed_warm_bin <- sample.int(1000000L, 1L)
+  seed_warm_ord <- sample.int(1000000L, 1L)
+  seed_cold <- sample.int(1000000L, 1L)
+
   # (a) GFR -> MCMC multi-chain reset with keep_gfr = TRUE
+  m_gfr_mcmc_1 <- bart(
+    X_train = X_ws,
+    y_train = y_ord_ws,
+    num_gfr = 3,
+    num_burnin = 0,
+    num_mcmc = 4,
+    general_params = list(
+      outcome_model = OutcomeModel(outcome = "ordinal", link = "cloglog"),
+      keep_gfr = TRUE,
+      num_chains = 1,
+      random_seed = seed_gfr
+    ),
+    mean_forest_params = list(num_trees = 20)
+  )
   m_gfr_mcmc <- bart(
     X_train = X_ws,
     y_train = y_ord_ws,
-    num_gfr = 5,
+    num_gfr = 3,
     num_burnin = 0,
-    num_mcmc = 10,
+    num_mcmc = 4,
     general_params = list(
       outcome_model = OutcomeModel(outcome = "ordinal", link = "cloglog"),
       keep_gfr = TRUE,
       num_chains = 2,
-      random_seed = 1
+      random_seed = seed_gfr
     ),
-    mean_forest_params = list(num_trees = 50)
+    mean_forest_params = list(num_trees = 20)
   )
-  expect_equal(dim(m_gfr_mcmc$y_hat_train), c(n_ws, 25))
+  expect_equal(dim(m_gfr_mcmc$y_hat_train), c(n_ws, 11))
   expect_true(all(is.finite(m_gfr_mcmc$y_hat_train)))
   expect_true(all(is.finite(m_gfr_mcmc$cloglog_cutpoint_samples)))
-  expect_lt(max(abs(m_gfr_mcmc$y_hat_train[, c(6, 16)])), 12)
+  expect_equal(m_gfr_mcmc$y_hat_train[, 1:7], m_gfr_mcmc_1$y_hat_train, tolerance = 1e-12)
 
   # (b) previous_model_json warm-start & JSON prediction round-trip (binary & ordinal)
   for (spec in list(
-    list(outcome = "binary", y = y_bin_ws),
-    list(outcome = "ordinal", y = y_ord_ws)
+    list(outcome = "binary", y = y_bin_ws, seed = seed_warm_bin),
+    list(outcome = "ordinal", y = y_ord_ws, seed = seed_warm_ord)
   )) {
     src <- bart(
       X_train = X_ws,
       y_train = spec$y,
-      num_gfr = 5,
+      num_gfr = 3,
       num_burnin = 0,
-      num_mcmc = 5,
+      num_mcmc = 3,
       general_params = list(
-        outcome_model = OutcomeModel(outcome = spec$outcome, link = "cloglog"),
-        random_seed = 2
+        outcome_model = OutcomeModel(outcome = spec$outcome, link = "cloglog")
       ),
-      mean_forest_params = list(num_trees = 50)
+      mean_forest_params = list(num_trees = 20)
     )
     src_json <- saveBARTModelToJsonString(src)
     reloaded <- createBARTModelFromJsonString(src_json)
@@ -1621,43 +1640,74 @@ test_that("Cloglog BART default GFR+MCMC accuracy, chain resets, and JSON warm-s
     )
 
     expect_warning(
+      warm_1 <- bart(
+        X_train = X_ws,
+        y_train = spec$y,
+        num_gfr = 0,
+        num_burnin = 0,
+        num_mcmc = 3,
+        previous_model_json = src_json,
+        general_params = list(
+          outcome_model = OutcomeModel(outcome = spec$outcome, link = "cloglog"),
+          num_chains = 1,
+          random_seed = spec$seed
+        ),
+        mean_forest_params = list(num_trees = 20)
+      ),
+      "previous_model_warmstart_sample_num"
+    )
+    expect_warning(
       warm <- bart(
         X_train = X_ws,
         y_train = spec$y,
         num_gfr = 0,
         num_burnin = 0,
-        num_mcmc = 5,
+        num_mcmc = 3,
         previous_model_json = src_json,
         general_params = list(
           outcome_model = OutcomeModel(outcome = spec$outcome, link = "cloglog"),
-          random_seed = 3
+          num_chains = 2,
+          random_seed = spec$seed
         ),
-        mean_forest_params = list(num_trees = 50)
+        mean_forest_params = list(num_trees = 20)
       ),
       "previous_model_warmstart_sample_num"
     )
-    expect_equal(dim(warm$y_hat_train), c(n_ws, 5))
+    expect_equal(dim(warm$y_hat_train), c(n_ws, 6))
     expect_true(all(is.finite(warm$y_hat_train)))
-    expect_lt(max(abs(warm$y_hat_train)), 12)
+    expect_equal(warm$y_hat_train[, 1:3], warm_1$y_hat_train, tolerance = 1e-12)
   }
 
   # (c) Multi-chain cold root reset (num_gfr = 0)
+  m_cold_1 <- bart(
+    X_train = X_ws,
+    y_train = y_ord_ws,
+    num_gfr = 0,
+    num_burnin = 3,
+    num_mcmc = 4,
+    general_params = list(
+      outcome_model = OutcomeModel(outcome = "ordinal", link = "cloglog"),
+      num_chains = 1,
+      random_seed = seed_cold
+    ),
+    mean_forest_params = list(num_trees = 20)
+  )
   m_cold <- bart(
     X_train = X_ws,
     y_train = y_ord_ws,
     num_gfr = 0,
-    num_burnin = 5,
-    num_mcmc = 10,
+    num_burnin = 3,
+    num_mcmc = 4,
     general_params = list(
       outcome_model = OutcomeModel(outcome = "ordinal", link = "cloglog"),
       num_chains = 2,
-      random_seed = 4
+      random_seed = seed_cold
     ),
-    mean_forest_params = list(num_trees = 50)
+    mean_forest_params = list(num_trees = 20)
   )
-  expect_equal(dim(m_cold$y_hat_train), c(n_ws, 20))
+  expect_equal(dim(m_cold$y_hat_train), c(n_ws, 8))
   expect_true(all(is.finite(m_cold$y_hat_train)))
-  expect_lt(max(abs(m_cold$y_hat_train)), 12)
+  expect_equal(m_cold$y_hat_train[, 1:4], m_cold_1$y_hat_train, tolerance = 1e-12)
 })
 
 test_that("MCMC grow proposals include all observations when num_threads > 1", {
@@ -1702,32 +1752,44 @@ test_that("MCMC grow proposals include all observations when num_threads > 1", {
 test_that("Variance forest weights propagate into BART random effects and preserve initial weights", {
   skip_on_cran()
 
-  # 1. Regression test for #457: random effects posterior SD reflects learned noise scale
-  num_groups <- 10
-  group_size <- 10
-  n <- num_groups * group_size
-  group <- rep(seq_len(num_groups), each = group_size)
-  idx <- seq_len(n)
-  X <- cbind(sin(idx), cos(idx))
-  group_effects <- seq(-3, 3, length.out = num_groups)
-  y <- group_effects[group] + 0.05 * sin(7 * idx)
+  # 1. Regression test for #457: 1-step MCMC RFX draw uses variance-forest weights
+  # exp(f_v(x_i)) (~1e-6) rather than fixed sigma2_global_init (1e4).
+  n <- 20
+  group <- rep(c(1L, 2L), each = n / 2)
+  X <- matrix(seq(0, 1, length.out = n), ncol = 1)
+  y <- ifelse(group == 1L, -5.0, 5.0)
 
-  m <- bart(
+  m <- suppressWarnings(bart(
     X_train = X,
     y_train = y,
     rfx_group_ids_train = group,
-    num_gfr = 5,
-    num_burnin = 60,
-    num_mcmc = 60,
-    general_params = list(random_seed = 1, num_chains = 2),
-    mean_forest_params = list(num_trees = 10),
-    variance_forest_params = list(num_trees = 10),
-    random_effects_params = list(model_spec = "intercept_only")
-  )
+    num_gfr = 0,
+    num_burnin = 0,
+    num_mcmc = 1,
+    general_params = list(
+      standardize = FALSE,
+      sigma2_global_init = 1e4
+    ),
+    mean_forest_params = list(num_trees = 0),
+    variance_forest_params = list(
+      num_trees = 1,
+      alpha = 0.0,
+      var_forest_leaf_init = 1e-6,
+      var_forest_prior_shape = 1e6,
+      var_forest_prior_scale = 1.0
+    ),
+    random_effects_params = list(
+      model_spec = "intercept_only",
+      working_parameter_prior_mean = 1.0,
+      working_parameter_prior_cov = 1.0,
+      group_parameter_prior_cov = 1.0,
+      variance_prior_shape = 1e6,
+      variance_prior_scale = 1e6
+    )
+  ))
+  expect_lt(m$sigma2_x_hat_train[1, 1], 0.02)
   rfx <- predict(m, X = X, rfx_group_ids = group, terms = "rfx")
-  b <- rfx[seq(1, n, by = group_size), , drop = FALSE]
-  diff_sd <- mean(apply(sweep(b[-1, , drop = FALSE], 2, b[1, ], "-"), 1, sd))
-  expect_lt(diff_sd, 0.15)
+  expect_gt(rfx[n, 1] - rfx[1, 1], 9.5)
 
   # 2. Low-level prepare_for_sampler with leaf_model = 3 preserves existing variance weights
   ds <- createForestDataset(matrix(0, nrow = 3, ncol = 1), variance_weights = c(0.5, 2.0, Inf))
@@ -1753,7 +1815,7 @@ test_that("Variance forest weights propagate into BART random effects and preser
 test_that("BART previous_model_json ignores default num_gfr and supports multi-chain warm-start", {
   skip_on_cran()
 
-  n <- 120
+  n <- 40
   idx <- seq_len(n)
   X <- cbind(sin(idx), cos(idx), idx / n)
   f <- 3.0 * X[, 3] - 1.5
@@ -1763,37 +1825,48 @@ test_that("BART previous_model_json ignores default num_gfr and supports multi-c
     X_train = X,
     y_train = y,
     num_gfr = 0,
-    num_burnin = 25,
-    num_mcmc = 15,
-    general_params = list(random_seed = 1),
-    mean_forest_params = list(num_trees = 10)
+    num_burnin = 5,
+    num_mcmc = 3,
+    mean_forest_params = list(num_trees = 5, min_samples_leaf = 2)
   )
   js <- saveBARTModelToJsonString(prev)
 
+  set.seed(NULL)
+  pair_seed <- sample.int(1000000L, 1L)
   fresh <- bart(
     X_train = X,
     y_train = y,
-    num_mcmc = 10,
-    general_params = list(random_seed = 2),
-    mean_forest_params = list(num_trees = 10)
+    num_mcmc = 3,
+    general_params = list(random_seed = pair_seed),
+    mean_forest_params = list(num_trees = 5, min_samples_leaf = 2)
   )
+
+  continued_1 <- suppressWarnings(bart(
+    X_train = X,
+    y_train = y,
+    num_mcmc = 3,
+    previous_model_json = js,
+    previous_model_warmstart_sample_num = 3,
+    general_params = list(random_seed = pair_seed, num_chains = 1),
+    mean_forest_params = list(num_trees = 5, min_samples_leaf = 2)
+  ))
 
   expect_warning(
     continued <- bart(
       X_train = X,
       y_train = y,
-      num_mcmc = 10,
+      num_mcmc = 3,
       previous_model_json = js,
-      previous_model_warmstart_sample_num = 15,
-      general_params = list(random_seed = 2, num_chains = 6),
-      mean_forest_params = list(num_trees = 10)
+      previous_model_warmstart_sample_num = 3,
+      general_params = list(random_seed = pair_seed, num_chains = 6),
+      mean_forest_params = list(num_trees = 5, min_samples_leaf = 2)
     ),
     "num_gfr will be ignored"
   )
   expect_equal(continued$model_params$num_gfr, 0)
-  expect_equal(dim(continued$y_hat_train), c(n, 60))
-  expect_false(isTRUE(all.equal(continued$y_hat_train[, 1:10], fresh$y_hat_train)))
-  expect_lt(sqrt(mean((rowMeans(continued$y_hat_train) - f)^2)), 0.30)
+  expect_equal(dim(continued$y_hat_train), c(n, 18))
+  expect_false(isTRUE(all.equal(continued$y_hat_train[, 1:3], fresh$y_hat_train)))
+  expect_equal(continued$y_hat_train[, 1:3], continued_1$y_hat_train, tolerance = 1e-12)
 })
 
 test_that("BART handles logical/1-level categorical columns, non-integer 2-valued GFR covariates, and input checks", {
@@ -1828,37 +1901,30 @@ test_that("BART handles logical/1-level categorical columns, non-integer 2-value
     tolerance = 1e-10
   )
 
-  # Two-valued non-integer / negative ordered-categorical covariates in GFR
-  df_bin <- data.frame(
-    x1 = ifelse(idx %% 2 == 0, 0.2, 0.7),
-    x2 = ifelse(idx <= n / 2, -1.6, 0.6)
-  )
-  f_bin <- 3.0 * (df_bin$x1 > 0.5) - 2.0 * (df_bin$x2 > 0.0)
-  y_bin <- f_bin + 0.02 * sin(idx)
-  # Pass feature_types = c(1, 1) via low-level GFR or test binary ordered categorical directly
-  prep_bin <- list(
-    X = as.matrix(df_bin),
-    f = f_bin
-  )
-  ds_bin <- createForestDataset(prep_bin$X)
-  out_bin <- createOutcome(y_bin)
-  rng_bin <- createCppRNG(19)
-  gcfg_bin <- createGlobalModelConfig(global_error_variance = 0.01)
-  fcfg_bin <- createForestModelConfig(
-    feature_types = c(1L, 1L),
-    num_trees = 20,
-    num_features = 2,
-    num_observations = n,
-    variable_weights = c(0.5, 0.5),
-    leaf_dimension = 1,
-    leaf_model_type = 0,
-    leaf_model_scale = as.matrix(0.5)
-  )
-  fm_bin <- createForestModel(ds_bin, fcfg_bin, gcfg_bin)
-  fs_bin <- createForestSamples(20, 1, TRUE, FALSE)
-  af_bin <- createForest(20, 1, TRUE, FALSE)
-  af_bin$set_root_leaves(0.0)
-  for (iter in seq_len(8)) {
+  # Two-valued non-integer / negative ordered-categorical covariates in GFR (exact 1-tree cutpoint check)
+  for (pair in list(c(0.2, 0.7), c(-1.6, 0.6))) {
+    X_two <- matrix(ifelse(idx <= n / 2, pair[1], pair[2]), ncol = 1)
+    y_two <- ifelse(idx <= n / 2, -5.0, 5.0)
+    ds_bin <- createForestDataset(X_two)
+    out_bin <- createOutcome(y_two)
+    rng_bin <- createCppRNG(-1)
+    gcfg_bin <- createGlobalModelConfig(global_error_variance = 0.01)
+    fcfg_bin <- createForestModelConfig(
+      feature_types = 1L,
+      num_trees = 1,
+      num_features = 1,
+      num_observations = n,
+      min_samples_leaf = 1,
+      max_depth = 1,
+      variable_weights = 1.0,
+      leaf_dimension = 1,
+      leaf_model_type = 0,
+      leaf_model_scale = as.matrix(1.0)
+    )
+    fm_bin <- createForestModel(ds_bin, fcfg_bin, gcfg_bin)
+    fs_bin <- createForestSamples(1, 1, TRUE, FALSE)
+    af_bin <- createForest(1, 1, TRUE, FALSE)
+    af_bin$set_root_leaves(0.0)
     fm_bin$sample_one_iteration(
       forest_dataset = ds_bin,
       residual = out_bin,
@@ -1871,9 +1937,9 @@ test_that("BART handles logical/1-level categorical columns, non-integer 2-value
       gfr = TRUE,
       num_threads = 1
     )
+    expect_false(fs_bin$is_leaf_node(0, 0, 0))
+    expect_equal(fs_bin$node_split_threshold(0, 0, 0), pair[1], tolerance = 1e-12)
   }
-  preds_bin <- fs_bin$predict(ds_bin)
-  expect_lt(sqrt(mean((preds_bin[, 8] - f_bin)^2)), 0.2)
 
   # Validation checks
   X_mat <- cbind(df$x, as.numeric(df$flag))
@@ -1916,45 +1982,76 @@ test_that("BART handles logical/1-level categorical columns, non-integer 2-value
 test_that("BART cloglog preserves caller class label offset and probit handles extreme eta", {
   skip_on_cran()
 
-  # 1. cloglog-class-label-offset (#461): 0-based ordinal (0,1,2) and 1-based binary (1,2)
-  n <- 90
+  # 1. cloglog-class-label-offset (#461): exact shift invariance between 0-based and 1-based labels
+  n <- 30
   x0 <- seq(0.01, 0.99, length.out = n)
   X <- cbind(x0, sin(2 * pi * x0))
   y_ord0 <- ifelse(x0 < 1 / 3, 0, ifelse(x0 < 2 / 3, 1, 2))
-  y_bin1 <- as.numeric(y_ord0 > 0) + 1
+  y_bin0 <- as.numeric(y_ord0 > 0)
 
-  specs <- list(
-    list(outcome = "ordinal", y = y_ord0, vals = c(0, 1, 2)),
-    list(outcome = "ordinal", y = y_ord0 + 1, vals = c(1, 2, 3)),
-    list(outcome = "binary", y = y_bin1 - 1, vals = c(0, 1)),
-    list(outcome = "binary", y = y_bin1, vals = c(1, 2))
-  )
-  for (spec in specs) {
-    m <- bart(
+  set.seed(NULL)
+  for (spec in list(
+    list(outcome = "ordinal", y0 = y_ord0, vals0 = c(0, 1, 2)),
+    list(outcome = "binary", y0 = y_bin0, vals0 = c(0, 1))
+  )) {
+    pair_seed <- sample.int(1000000L, 1L)
+    ppd_seed <- sample.int(1000000L, 1L)
+    m0 <- bart(
       X_train = X,
-      y_train = spec$y,
-      num_gfr = 5,
-      num_burnin = 10,
-      num_mcmc = 15,
+      y_train = spec$y0,
+      num_gfr = 2,
+      num_burnin = 0,
+      num_mcmc = 3,
       general_params = list(
-        random_seed = 1,
+        random_seed = pair_seed,
         outcome_model = OutcomeModel(outcome = spec$outcome, link = "cloglog")
       ),
-      mean_forest_params = list(num_trees = 25)
+      mean_forest_params = list(num_trees = 10)
     )
-    classes <- predict(m, X = X, terms = "y_hat", scale = "class")
-    set.seed(7)
-    ppd <- sampleBARTPosteriorPredictive(m, X = X, num_draws_per_sample = 2)
-    expect_true(all(unique(as.vector(classes)) %in% spec$vals))
-    expect_true(all(unique(as.vector(ppd)) %in% spec$vals))
-    expect_gt(mean(sweep(classes, 1, spec$y, "==")), 0.85)
+    m1 <- bart(
+      X_train = X,
+      y_train = spec$y0 + 1,
+      num_gfr = 2,
+      num_burnin = 0,
+      num_mcmc = 3,
+      general_params = list(
+        random_seed = pair_seed,
+        outcome_model = OutcomeModel(outcome = spec$outcome, link = "cloglog")
+      ),
+      mean_forest_params = list(num_trees = 10)
+    )
 
-    # JSON round-trip (single and combined) preserves cloglog_min_label
-    js <- saveBARTModelToJsonString(m)
-    m_rt <- createBARTModelFromJsonString(js)
-    expect_equal(predict(m_rt, X = X, terms = "y_hat", scale = "class"), classes)
-    m_comb <- createBARTModelFromCombinedJsonString(list(js))
-    expect_equal(predict(m_comb, X = X, terms = "y_hat", scale = "class"), classes)
+    expect_equal(m1$y_hat_train, m0$y_hat_train, tolerance = 1e-12)
+    expect_equal(
+      predict(m1, X = X, terms = "y_hat", scale = "probability"),
+      predict(m0, X = X, terms = "y_hat", scale = "probability"),
+      tolerance = 1e-12
+    )
+    classes_0 <- predict(m0, X = X, terms = "y_hat", scale = "class")
+    classes_1 <- predict(m1, X = X, terms = "y_hat", scale = "class")
+    ppd_0 <- sampleBARTPosteriorPredictive(
+      m0,
+      X = X,
+      num_draws_per_sample = 2,
+      random_seed = ppd_seed
+    )
+    ppd_1 <- sampleBARTPosteriorPredictive(
+      m1,
+      X = X,
+      num_draws_per_sample = 2,
+      random_seed = ppd_seed
+    )
+    expect_true(all(unique(as.vector(classes_0)) %in% spec$vals0))
+    expect_equal(classes_1, classes_0 + 1)
+    expect_equal(ppd_1, ppd_0 + 1)
+
+    for (pair in list(list(m = m0, cls = classes_0), list(m = m1, cls = classes_1))) {
+      js <- saveBARTModelToJsonString(pair$m)
+      m_rt <- createBARTModelFromJsonString(js)
+      expect_equal(predict(m_rt, X = X, terms = "y_hat", scale = "class"), pair$cls)
+      m_comb <- createBARTModelFromCombinedJsonString(list(js))
+      expect_equal(predict(m_comb, X = X, terms = "y_hat", scale = "class"), pair$cls)
+    }
   }
 
   # 2. Direct unit tests of sampleProbitLatent on moderate and extreme eta
