@@ -165,6 +165,9 @@ RandomEffectSamples <- R6::R6Class(
       json_rfx_mapper_label,
       json_rfx_groupids_label
     ) {
+      if (is.null(self$rfx_container_ptr)) {
+        stop("RandomEffectSamples object has not yet been initialized")
+      }
       rfx_container_append_from_json_cpp(
         self$rfx_container_ptr,
         json_object$json_ptr,
@@ -212,6 +215,9 @@ RandomEffectSamples <- R6::R6Class(
       json_rfx_mapper_label,
       json_rfx_groupids_label
     ) {
+      if (is.null(self$rfx_container_ptr)) {
+        stop("RandomEffectSamples object has not yet been initialized")
+      }
       # Append RFX objects
       rfx_container_append_from_json_string_cpp(
         self$rfx_container_ptr,
@@ -227,6 +233,9 @@ RandomEffectSamples <- R6::R6Class(
     #' @param rfx_basis (Optional) Basis used for random effects prediction
     #' @return Matrix with as many rows as observations provided and as many columns as samples drawn of the model.
     predict = function(rfx_group_ids, rfx_basis = NULL) {
+      if (is.null(self$rfx_container_ptr) || is.null(self$label_mapper_ptr)) {
+        stop("RandomEffectSamples object has not yet been initialized")
+      }
       num_obs = length(rfx_group_ids)
       if (is.null(rfx_basis)) {
         rfx_basis <- matrix(rep(1, num_obs), ncol = 1)
@@ -269,6 +278,9 @@ RandomEffectSamples <- R6::R6Class(
     #' The xi and beta arrays have dimension (`num_components`, `num_groups`, `num_samples`) and are simply matrices if `num_components = 1`.
     #' The sigma array has dimension (`num_components`, `num_samples`) and is simply a vector if `num_components = 1`.
     extract_parameter_samples = function() {
+      if (is.null(self$rfx_container_ptr)) {
+        stop("RandomEffectSamples object has not yet been initialized")
+      }
       num_samples = rfx_container_num_samples_cpp(self$rfx_container_ptr)
       num_components = rfx_container_num_components_cpp(
         self$rfx_container_ptr
@@ -305,6 +317,9 @@ RandomEffectSamples <- R6::R6Class(
     #' Modify the `RandomEffectsSamples` object by removing the parameter samples index by `sample_num`.
     #' @param sample_num Index of the RFX sample to be removed
     delete_sample = function(sample_num) {
+      if (is.null(self$rfx_container_ptr)) {
+        stop("RandomEffectSamples object has not yet been initialized")
+      }
       rfx_container_delete_sample_cpp(self$rfx_container_ptr, sample_num)
     },
 
@@ -312,6 +327,9 @@ RandomEffectSamples <- R6::R6Class(
     #' Convert the mapping of group IDs to random effect components indices from C++ to R native format
     #' @return List mapping group ID to random effect components.
     extract_label_mapping = function() {
+      if (is.null(self$label_mapper_ptr)) {
+        stop("RandomEffectSamples object has not yet been initialized")
+      }
       keys_and_vals <- rfx_label_mapper_to_list_cpp(self$label_mapper_ptr)
       result <- as.list(keys_and_vals[[2]] + 1)
       setNames(result, keys_and_vals[[1]])
@@ -322,6 +340,9 @@ RandomEffectSamples <- R6::R6Class(
     #' Query the number of samples in the `RandomEffectsSamples` object.
     #' @return Integer number of samples
     num_samples = function() {
+      if (is.null(self$rfx_container_ptr)) {
+        stop("RandomEffectSamples object has not yet been initialized")
+      }
       return(rfx_container_num_samples_cpp(self$rfx_container_ptr))
     },
 
@@ -329,6 +350,9 @@ RandomEffectSamples <- R6::R6Class(
     #' Query the number of components in the `RandomEffectsSamples` object.
     #' @return Integer number of components
     num_components = function() {
+      if (is.null(self$rfx_container_ptr)) {
+        stop("RandomEffectSamples object has not yet been initialized")
+      }
       return(rfx_container_num_components_cpp(self$rfx_container_ptr))
     },
 
@@ -336,6 +360,9 @@ RandomEffectSamples <- R6::R6Class(
     #' Query the number of groups in the `RandomEffectsSamples` object.
     #' @return Integer number of groups
     num_groups = function() {
+      if (is.null(self$rfx_container_ptr)) {
+        stop("RandomEffectSamples object has not yet been initialized")
+      }
       return(rfx_container_num_groups_cpp(self$rfx_container_ptr))
     }
   )
@@ -730,6 +757,11 @@ rootResetRandomEffectsTracker <- function(
 #' @export
 #' @return RandomEffectSamples object unchanged after printing summary
 print.RandomEffectSamples <- function(x, ...) {
+  if (is.null(x$rfx_container_ptr)) {
+    cat("Empty RandomEffectSamples object: not yet initialized\n")
+    return(invisible(x))
+  }
+
   # Construct summary message
   num_samples <- x$num_samples()
   num_components <- x$num_components()

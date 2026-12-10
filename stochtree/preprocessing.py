@@ -12,6 +12,7 @@ import pandas as pd
 from scipy import sparse
 
 from .serialization import JSONSerializer
+from .utils import NotSampledError
 
 
 def _preprocess_params(
@@ -468,7 +469,7 @@ class CovariatePreprocessor:
             else:
                 raise ValueError("covariates must be a pd.DataFrame or a np.array")
         else:
-            raise ValueError(
+            raise NotSampledError(
                 "Attempting to call transform() from an CovariateTransformer that has not yet been fit"
             )
 
@@ -560,6 +561,10 @@ class CovariatePreprocessor:
             this method would return a list `[0,0,0,0,0]`. If the transformer merely passes
             through `k` numeric features, this method would return a list `[0,...,k-1]`.
         """
+        if not self._check_is_fitted():
+            raise NotSampledError(
+                "Attempting to call fetch_original_feature_indices() from a CovariatePreprocessor that has not yet been fit"
+            )
         return self._original_feature_indices.tolist()
 
     def to_json(self) -> str:
@@ -572,6 +577,10 @@ class CovariatePreprocessor:
         str
             JSON string representing model metadata (hyperparameters), sampled parameters, and sampled forests
         """
+        if not self._check_is_fitted():
+            raise NotSampledError(
+                "Attempting to call to_json() from a CovariatePreprocessor that has not yet been fit"
+            )
         # Initialize JSONSerializer object
         preprocessor_json = JSONSerializer()
 

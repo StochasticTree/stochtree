@@ -10,6 +10,7 @@ from stochtree_cpp import (
 
 from .data import Residual
 from .sampler import RNG
+from .utils import NotSampledError
 
 
 _INT32_MIN = int(np.iinfo(np.int32).min)
@@ -313,6 +314,19 @@ class RandomEffectsContainer:
     def __init__(self) -> None:
         pass
 
+    def _check_is_initialized(self, require_label_mapper: bool = False) -> None:
+        if not hasattr(self, "rfx_container_cpp") or self.rfx_container_cpp is None:
+            raise NotSampledError(
+                "This RandomEffectsContainer instance has not yet been initialized."
+            )
+        if require_label_mapper and (
+            not hasattr(self, "rfx_label_mapper_cpp")
+            or self.rfx_label_mapper_cpp is None
+        ):
+            raise NotSampledError(
+                "This RandomEffectsContainer instance has not yet initialized a label mapper."
+            )
+
     def load_new_container(
         self, num_components: int, num_groups: int, rfx_tracker: RandomEffectsTracker
     ) -> None:
@@ -369,19 +383,24 @@ class RandomEffectsContainer:
         rfx_num : int
             Integer index of the RFX term in a JSON model. In practice, this is typically 0 (most models don't contain two RFX terms).
         """
+        self._check_is_initialized()
         rfx_container_key = f"random_effect_container_{rfx_num:d}"
         self.rfx_container_cpp.AppendFromJson(json.json_cpp, rfx_container_key)
 
     def num_samples(self) -> int:
+        self._check_is_initialized()
         return self.rfx_container_cpp.NumSamples()
 
     def num_components(self) -> int:
+        self._check_is_initialized()
         return self.rfx_container_cpp.NumComponents()
 
     def num_groups(self) -> int:
+        self._check_is_initialized()
         return self.rfx_container_cpp.NumGroups()
 
     def delete_sample(self, sample_num: int) -> None:
+        self._check_is_initialized()
         self.rfx_container_cpp.DeleteSample(sample_num)
 
     def load_from_json_string(self, json_string: str) -> None:
@@ -393,6 +412,8 @@ class RandomEffectsContainer:
         json_string : str
             In-memory string containing state of a random effects container.
         """
+        if not hasattr(self, "rfx_container_cpp") or self.rfx_container_cpp is None:
+            self.rfx_container_cpp = RandomEffectsContainerCpp()
         self.rfx_container_cpp.LoadFromJsonString(json_string)
         # TODO: re-initialize label mapper
 
@@ -413,6 +434,7 @@ class RandomEffectsContainer:
         result : np.ndarray
             Numpy array with as many rows as observations in `group_labels` and as many columns as samples in the container
         """
+        self._check_is_initialized(require_label_mapper=True)
         group_labels_ = _validate_rfx_group_ids(group_labels, name="group_labels")
         if hasattr(self, "rfx_group_ids") and not np.all(
             np.isin(group_labels_, self.rfx_group_ids)
@@ -442,6 +464,7 @@ class RandomEffectsContainer:
             The xi and beta arrays have dimension (`num_components`, `num_groups`, `num_samples`) and are simply matrices if `num_components = 1`.
             The sigma array has dimension (`num_components`, `num_samples`) and is simply a vector if `num_components = 1`.
         """
+        self._check_is_initialized()
         beta_samples = self.rfx_container_cpp.GetBeta()
         xi_samples = self.rfx_container_cpp.GetXi()
         alpha_samples = self.rfx_container_cpp.GetAlpha()
@@ -473,6 +496,7 @@ class RandomEffectsContainer:
         int
             The position of `group_id` in the parameter sample arrays underlying the random effects container.
         """
+        self._check_is_initialized(require_label_mapper=True)
         if isinstance(group_id, bool) or not isinstance(group_id, (int, np.integer)):
             raise ValueError("group_id must be an integer")
         group_id_int = int(group_id)
@@ -502,6 +526,7 @@ class RandomEffectsContainer:
         np.ndarray
             Numpy array of the position of `group_id` in the parameter sample arrays underlying the random effects container.
         """
+        self._check_is_initialized(require_label_mapper=True)
         group_ids_ = _validate_rfx_group_ids(group_ids, name="group_ids")
         if hasattr(self, "rfx_group_ids") and not np.all(
             np.isin(group_ids_, self.rfx_group_ids)
@@ -515,6 +540,8 @@ class RandomEffectsContainer:
         """
         String representation of the random effects container.
         """
+        if not hasattr(self, "rfx_container_cpp") or self.rfx_container_cpp is None:
+            return "Empty RandomEffectsContainer() object: not yet initialized"
         return f"Random effects container with {self.num_samples()} posterior draws of a model with {self.num_components()} components and {self.num_groups()} groups."
 
     __repr__ = __str__

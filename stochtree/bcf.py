@@ -3189,6 +3189,14 @@ class BCFModel:
         -------
         Dict of numpy arrays for each prediction term, or a simple numpy array if a single term is requested.
         """
+        # Check the model is valid
+        if not self.is_sampled():
+            msg = (
+                "This BCFModel instance has not yet been sampled. Call 'sample' with "
+                "appropriate arguments before using this model."
+            )
+            raise NotSampledError(msg)
+
         # Handle mean function scale
         if not isinstance(scale, str):
             raise ValueError("scale must be a string")
@@ -3287,13 +3295,6 @@ class BCFModel:
             or predict_cate_function
             or (self.adaptive_coding and (predict_mu_forest or predict_prog_function))
         ) and has_tau_forest
-
-        if not self.is_sampled():
-            msg = (
-                "This BCFModel instance is not fitted yet. Call 'fit' with "
-                "appropriate arguments before using this model."
-            )
-            raise NotSampledError(msg)
 
         # Convert everything to standard shape (2-dimensional)
         if X.ndim == 1:
@@ -3693,6 +3694,14 @@ class BCFModel:
         -------
         Array, either 1d or 2d depending on whether type = "mean" or "posterior".
         """
+        # Check the model is valid
+        if not self.is_sampled():
+            msg = (
+                "This BCFModel instance has not yet been sampled. Call 'sample' with "
+                "appropriate arguments before using this model."
+            )
+            raise NotSampledError(msg)
+
         # Handle mean function scale
         if not isinstance(scale, str):
             raise ValueError("scale must be a string")
@@ -3714,14 +3723,6 @@ class BCFModel:
         if type not in ["mean", "posterior"]:
             raise ValueError("type must either be 'mean' or 'posterior'")
         predict_mean = type == "mean"
-
-        # Check the model is valid
-        if not self.is_sampled():
-            msg = (
-                "This BCFModel instance is not fitted yet. Call 'fit' with "
-                "appropriate arguments before using this model."
-            )
-            raise NotSampledError(msg)
 
         # Data checks
         if Z_0.shape[0] != X_0.shape[0]:
@@ -3814,7 +3815,11 @@ class BCFModel:
         """
         # Check the provided model object
         if not self.is_sampled():
-            raise ValueError("Model has not yet been sampled")
+            msg = (
+                "This BCFModel instance has not yet been sampled. Call 'sample' with "
+                "appropriate arguments before using this model."
+            )
+            raise NotSampledError(msg)
 
         # Handle mean function scale
         if not isinstance(scale, str):
@@ -3991,7 +3996,11 @@ class BCFModel:
         """
         # Check the provided model object
         if not self.is_sampled():
-            raise ValueError("Model has not yet been sampled")
+            msg = (
+                "This BCFModel instance has not yet been sampled. Call 'sample' with "
+                "appropriate arguments before using this model."
+            )
+            raise NotSampledError(msg)
 
         rng = (
             np.random.default_rng(random_seed)
@@ -4121,7 +4130,7 @@ class BCFModel:
 
     def to_json(self) -> str:
         """
-        Converts a sampled BART model to JSON string representation (which can then be saved to a file or
+        Converts a sampled BCF model to JSON string representation (which can then be saved to a file or
         processed using the `json` library)
 
         Returns
@@ -4129,10 +4138,10 @@ class BCFModel:
         str
             JSON string representing model metadata (hyperparameters), sampled parameters, and sampled forests
         """
-        if not self.is_sampled:
+        if not self.is_sampled():
             msg = (
-                "This BARTModel instance has not yet been sampled. "
-                "Call 'fit' with appropriate arguments before using this model."
+                "This BCFModel instance has not yet been sampled. "
+                "Call 'sample' with appropriate arguments before using this model."
             )
             raise NotSampledError(msg)
 
@@ -4747,7 +4756,7 @@ class BCFModel:
         bool
             `True` if a BCF model has been sampled, `False` otherwise
         """
-        return self.sampled
+        return getattr(self, "sampled", False)
 
     def has_term(self, term: str) -> bool:
         """
@@ -4763,6 +4772,12 @@ class BCFModel:
         bool
             `True` if the model includes the specified term, `False` otherwise
         """
+        if not self.is_sampled():
+            msg = (
+                "This BCFModel instance has not yet been sampled. Call 'sample' with "
+                "appropriate arguments before using this model."
+            )
+            raise NotSampledError(msg)
         if term == "prognostic_function":
             return True
         if term == "mu":
@@ -4813,6 +4828,13 @@ class BCFModel:
             If the underlying parameter is vector-valued, this will be (`parameter_dimension` x `num_samples`) matrix, and if the underlying
             parameter is multidimensional, this will be an array of dimension (`parameter_dimension_1` x `parameter_dimension_2` x ... x `num_samples`).
         """
+        if not self.is_sampled():
+            msg = (
+                "This BCFModel instance has not yet been sampled. Call 'sample' with "
+                "appropriate arguments before using this model."
+            )
+            raise NotSampledError(msg)
+
         if term in ["sigma2", "global_error_scale", "sigma2_global"]:
             if self.sample_sigma2_global:
                 return self.global_var_samples
@@ -4938,6 +4960,14 @@ class BCFModel:
         -------
         None
         """
+        if not self.is_sampled():
+            warnings.warn(
+                "This BCFModel instance has not yet been sampled. "
+                "Call 'sample' with appropriate arguments before summarizing this model."
+            )
+            print(str(self))
+            return None
+
         # First, print the BCF model
         output_str = "BCF Model Summary:\n"
         output_str += "------------------\n"
@@ -5101,7 +5131,7 @@ class BCFModel:
         print(output_str)
 
     def __str__(self) -> str:
-        if not self.sampled:
+        if not self.is_sampled():
             return "Empty BCFModel() object: not yet sampled"
         else:
             model_terms = ["prognostic forest", "treatment effect forest"]
