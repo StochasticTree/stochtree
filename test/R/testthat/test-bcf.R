@@ -1596,3 +1596,74 @@ test_that("BCF multi-chain keep_burnin and combined JSON adaptive coding work (#
   expect_equal(p_comb$tau_hat, cbind(p1$tau_hat, p2$tau_hat), tolerance = 1e-12)
   expect_equal(p_comb$y_hat, cbind(p1$y_hat, p2$y_hat), tolerance = 1e-12)
 })
+
+test_that("BCF honors var_forest_leaf_init and legacy variance_forest_init alias", {
+  skip_on_cran()
+
+  n <- 40
+  idx <- seq_len(n)
+  X <- cbind(sin(idx), cos(idx))
+  Z <- rep(c(0, 1), length.out = n)
+  pi_vec <- rep(0.5, n)
+  y <- 2.0 * X[, 1] + 1.5 * Z + 0.2 * sin(3 * idx)
+  c_scale <- 100.0
+
+  set.seed(NULL)
+  pair_seed <- sample.int(1000000L, 1L)
+
+  fit_scaled <- function(scale_factor, use_alias = FALSE) {
+    v_params <- list(
+      num_trees = 1,
+      min_samples_leaf = 2,
+      var_forest_prior_shape = 2.5,
+      var_forest_prior_scale = 1.2 / scale_factor
+    )
+    if (use_alias) {
+      v_params$variance_forest_init <- 0.8 / scale_factor
+    } else {
+      v_params$var_forest_leaf_init <- 0.8 / scale_factor
+    }
+    set.seed(pair_seed)
+    suppressWarnings(bcf(
+      X_train = X,
+      Z_train = Z,
+      y_train = y,
+      propensity_train = pi_vec,
+      num_gfr = 0,
+      num_burnin = 0,
+      num_mcmc = 3,
+      general_params = list(
+        standardize = FALSE,
+        sigma2_global_init = scale_factor * 1.5,
+        propensity_covariate = "none",
+        adaptive_coding = FALSE,
+        random_seed = pair_seed
+      ),
+      prognostic_forest_params = list(
+        num_trees = 5,
+        min_samples_leaf = 2,
+        sample_sigma2_leaf = FALSE,
+        sigma2_leaf_init = 0.2
+      ),
+      treatment_effect_forest_params = list(
+        num_trees = 5,
+        min_samples_leaf = 2,
+        sample_intercept = FALSE,
+        sample_sigma2_leaf = FALSE,
+        sigma2_leaf_init = 0.2
+      ),
+      variance_forest_params = v_params
+    ))
+  }
+
+  m1 <- fit_scaled(1.0)
+  mc <- fit_scaled(c_scale)
+  mc_alias <- fit_scaled(c_scale, use_alias = TRUE)
+
+  expect_equal(mc$mu_hat_train, m1$mu_hat_train, tolerance = 1e-12)
+  expect_equal(mc$tau_hat_train, m1$tau_hat_train, tolerance = 1e-12)
+  expect_equal(mc$sigma2_x_hat_train, m1$sigma2_x_hat_train, tolerance = 1e-12)
+  expect_equal(mc_alias$mu_hat_train, mc$mu_hat_train, tolerance = 1e-12)
+  expect_equal(mc_alias$tau_hat_train, mc$tau_hat_train, tolerance = 1e-12)
+  expect_equal(mc_alias$sigma2_x_hat_train, mc$sigma2_x_hat_train, tolerance = 1e-12)
+})

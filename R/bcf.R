@@ -171,7 +171,7 @@ NULL
 #'   - `min_samples_leaf` Minimum allowable size of a leaf, in terms of training samples, in the variance model. Default: `5`.
 #'   - `max_depth` Maximum depth of any tree in the ensemble in the variance model. Default: `10`. Can be overridden with ``-1`` which does not enforce any depth limits on trees.
 #'   - `leaf_prior_calibration_param` Hyperparameter used to calibrate the `IG(var_forest_prior_shape, var_forest_prior_scale)` conditional error variance model. If `var_forest_prior_shape` and `var_forest_prior_scale` are not set below, this calibration parameter is used to set these values to `num_trees / leaf_prior_calibration_param^2 + 0.5` and `num_trees / leaf_prior_calibration_param^2`, respectively. Default: `1.5`.
-#'   - `variance_forest_init` Starting value of root forest prediction in conditional (heteroskedastic) error variance model. Calibrated internally as `log(0.6*var((y_train-mean(y_train))/sd(y_train)))/num_trees` if not set.
+#'   - `var_forest_leaf_init` Starting value of root forest prediction in conditional (heteroskedastic) error variance model. Calibrated internally as `log(0.6*var((y_train-mean(y_train))/sd(y_train)))/num_trees` if not set. (`variance_forest_init` is also accepted as a backward-compatible alias.)
 #'   - `var_forest_prior_shape` Shape parameter in the `IG(var_forest_prior_shape, var_forest_prior_scale)` conditional error variance model (which is only sampled if `num_trees > 0`). Calibrated internally as `num_trees / 1.5^2 + 0.5` if not set.
 #'   - `var_forest_prior_scale` Scale parameter in the `IG(var_forest_prior_shape, var_forest_prior_scale)` conditional error variance model (which is only sampled if `num_trees > 0`). Calibrated internally as `num_trees / 1.5^2` if not set.
 #'   - `keep_vars` Vector of variable names or column indices denoting variables that should be included in the forest. Default: `NULL`.
@@ -347,6 +347,7 @@ bcf <- function(
     min_samples_leaf = 5,
     max_depth = 10,
     leaf_prior_calibration_param = 1.5,
+    var_forest_leaf_init = NULL,
     variance_forest_init = NULL,
     var_forest_prior_shape = NULL,
     var_forest_prior_scale = NULL,
@@ -435,7 +436,10 @@ bcf <- function(
   min_samples_leaf_variance <- variance_forest_params_updated$min_samples_leaf
   max_depth_variance <- variance_forest_params_updated$max_depth
   a_0 <- variance_forest_params_updated$leaf_prior_calibration_param
-  variance_forest_init <- variance_forest_params_updated$init_root_val
+  variance_forest_init <- variance_forest_params_updated$var_forest_leaf_init
+  if (is.null(variance_forest_init)) {
+    variance_forest_init <- variance_forest_params_updated$variance_forest_init
+  }
   a_forest <- variance_forest_params_updated$var_forest_prior_shape
   b_forest <- variance_forest_params_updated$var_forest_prior_scale
   keep_vars_variance <- variance_forest_params_updated$keep_vars
