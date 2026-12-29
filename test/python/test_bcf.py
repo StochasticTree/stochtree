@@ -1972,3 +1972,67 @@ class TestBCFBooleanTreatment:
             rtol=1e-12,
             atol=1e-12,
         )
+
+    def test_bcf_var_forest_leaf_init_scale_invariance(self):
+        import warnings
+
+        n = 40
+        idx = np.arange(1, n + 1, dtype=float)
+        X = np.column_stack([np.sin(idx), np.cos(idx)])
+        Z = np.tile([0.0, 1.0], n // 2)
+        pi = np.full(n, 0.5)
+        y = 2.0 * X[:, 0] + 1.5 * Z + 0.2 * np.sin(3.0 * idx)
+        c_scale = 100.0
+        pair_seed = int(np.random.default_rng().integers(1, 1_000_000))
+
+        def _fit_scaled(scale: float) -> BCFModel:
+            m = BCFModel()
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore")
+                m.sample(
+                    X_train=X,
+                    Z_train=Z,
+                    y_train=y,
+                    propensity_train=pi,
+                    num_gfr=0,
+                    num_burnin=0,
+                    num_mcmc=3,
+                    general_params={
+                        "standardize": False,
+                        "sigma2_global_init": scale * 1.5,
+                        "propensity_covariate": "none",
+                        "adaptive_coding": False,
+                        "random_seed": pair_seed,
+                    },
+                    prognostic_forest_params={
+                        "num_trees": 5,
+                        "min_samples_leaf": 2,
+                        "sample_sigma2_leaf": False,
+                        "sigma2_leaf_init": 0.2,
+                    },
+                    treatment_effect_forest_params={
+                        "num_trees": 5,
+                        "min_samples_leaf": 2,
+                        "sample_intercept": False,
+                        "sample_sigma2_leaf": False,
+                        "sigma2_leaf_init": 0.2,
+                    },
+                    variance_forest_params={
+                        "num_trees": 1,
+                        "min_samples_leaf": 2,
+                        "var_forest_leaf_init": 0.8 / scale,
+                        "var_forest_prior_shape": 2.5,
+                        "var_forest_prior_scale": 1.2 / scale,
+                    },
+                )
+            return m
+
+        m1 = _fit_scaled(1.0)
+        mc = _fit_scaled(c_scale)
+        np.testing.assert_allclose(mc.mu_hat_train, m1.mu_hat_train, rtol=0, atol=1e-12)
+        np.testing.assert_allclose(
+            mc.tau_hat_train, m1.tau_hat_train, rtol=0, atol=1e-12
+        )
+        np.testing.assert_allclose(
+            mc.sigma2_x_train, m1.sigma2_x_train, rtol=0, atol=1e-12
+        )
